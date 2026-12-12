@@ -17,11 +17,11 @@ A staff-only booking app for a lodge: room status, advance reservations, overnig
 
 ## The lodge's rooms
 
-| House | Rooms | Price per night | Extra guest (per night) |
-|---|---|---|---|
-| Guest House | GH1 to GH6 | ₱999 | ₱300 |
-| A House | AH1 to AH6 | ₱1,500 | none |
-| Mountain Suite | MS1, MS2 | ₱3,500 | ₱500 |
+| House          | Rooms      | Price per night | Extra guest (per night) |
+| -------------- | ---------- | --------------- | ----------------------- |
+| Guest House    | GH1 to GH6 | ₱999            | ₱300                    |
+| A House        | AH1 to AH6 | ₱1,500          | none                    |
+| Mountain Suite | MS1, MS2   | ₱3,500          | ₱500                    |
 
 Each room price covers 2 guests (change it per room under **Rooms > Edit**). The rooms are defined in `server/rooms.js`. Short-stay prices are set per room in the app, and 0 means that length isn't offered.
 
@@ -86,15 +86,15 @@ To run the built version, as the live site does, go to the top folder and run `n
 
 ## Settings (.env)
 
-| Variable | Purpose |
-|---|---|
-| `MONGO_URI` | database connection string |
-| `JWT_SECRET` | signs login tokens. Use a different one locally and online |
-| `PORT` | server port (hosts set this themselves) |
-| `CLIENT_URL` | dev address allowed to call the API |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | used by `npm run seed` |
-| `TZ` | your time zone name, such as `Asia/Manila`. Needed online so "today" is correct |
-| `CHECKIN_TIME`, `CHECKOUT_TIME` | overnight stay times (24-hour). Defaults: `14:00` and `12:00` |
+| Variable                        | Purpose                                                                         |
+| ------------------------------- | ------------------------------------------------------------------------------- |
+| `MONGO_URI`                     | database connection string                                                      |
+| `JWT_SECRET`                    | signs login tokens. Use a different one locally and online                      |
+| `PORT`                          | server port (hosts set this themselves)                                         |
+| `CLIENT_URL`                    | dev address allowed to call the API                                             |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | used by `npm run seed`                                                          |
+| `TZ`                            | your time zone name, such as `Asia/Manila`. Needed online so "today" is correct |
+| `CHECKIN_TIME`, `CHECKOUT_TIME` | overnight stay times (24-hour). Defaults: `14:00` and `12:00`                   |
 
 The currency symbol is `CUR` in `client/src/lib.js`.
 
@@ -150,45 +150,45 @@ Don't open the link inside Messenger, Facebook or similar apps, because they can
 
 ## Commands
 
-| Where | Command | What it does |
-|---|---|---|
-| `server` | `npm run dev` | start the API with auto-restart |
-| `server` | `npm start` | start the API |
-| `server` | `npm run seed` | create or update the staff login, add rooms if none |
-| `server` | `node setup-rooms.js` | add or update the lodge's rooms, remove old sample rooms |
-| `server` | `npm run restore -- file.json` | load a backup |
-| `client` | `npm run dev` | start the app for development |
-| top folder | `npm run build` | install everything and build the client |
-| top folder | `npm start` | start the server (serves the built client) |
+| Where      | Command                        | What it does                                             |
+| ---------- | ------------------------------ | -------------------------------------------------------- |
+| `server`   | `npm run dev`                  | start the API with auto-restart                          |
+| `server`   | `npm start`                    | start the API                                            |
+| `server`   | `npm run seed`                 | create or update the staff login, add rooms if none      |
+| `server`   | `node setup-rooms.js`          | add or update the lodge's rooms, remove old sample rooms |
+| `server`   | `npm run restore -- file.json` | load a backup                                            |
+| `client`   | `npm run dev`                  | start the app for development                            |
+| top folder | `npm run build`                | install everything and build the client                  |
+| top folder | `npm start`                    | start the server (serves the built client)               |
 
 ## API (all routes except login need a staff token)
 
-| Method | Path | Purpose |
-|---|---|---|
-| POST | `/api/auth/login` | staff login, returns a token |
-| GET | `/api/dashboard` | revenue today, occupancy, room counts, arrivals, departures |
-| GET | `/api/rooms` | rooms with live status, current guest, next booking |
-| GET | `/api/rooms/available` | rooms free for `checkIn` and `checkOut`, or `kind=short&checkIn&startTime&hours` |
-| POST, PUT, DELETE | `/api/rooms`, `/api/rooms/:id` | add, edit, delete a room |
-| PATCH | `/api/rooms/:id/flag` | set `cleaning`, `maintenance`, or `""` |
-| GET | `/api/bookings` | list. Filters: `status`, `from` and `to`, `q` |
-| POST | `/api/bookings` | create. Options: `kind: "short"`, `walkIn`, `advance` |
-| PUT | `/api/bookings/:id` | edit a booking |
-| POST | `/api/bookings/:id/check-in`, `/check-out`, `/cancel` | stay lifecycle |
-| GET | `/api/bookings/:id/bill` | total, paid and balance before check-out |
-| GET | `/api/backup` | download all rooms and bookings |
+| Method            | Path                                                  | Purpose                                                                          |
+| ----------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------- |
+| POST              | `/api/auth/login`                                     | staff login, returns a token                                                     |
+| GET               | `/api/dashboard`                                      | revenue today, occupancy, room counts, arrivals, departures                      |
+| GET               | `/api/rooms`                                          | rooms with live status, current guest, next booking                              |
+| GET               | `/api/rooms/available`                                | rooms free for `checkIn` and `checkOut`, or `kind=short&checkIn&startTime&hours` |
+| POST, PUT, DELETE | `/api/rooms`, `/api/rooms/:id`                        | add, edit, delete a room                                                         |
+| PATCH             | `/api/rooms/:id/flag`                                 | set `cleaning`, `maintenance`, or `""`                                           |
+| GET               | `/api/bookings`                                       | list. Filters: `status`, `from` and `to`, `q`                                    |
+| POST              | `/api/bookings`                                       | create. Options: `kind: "short"`, `walkIn`, `advance`                            |
+| PUT               | `/api/bookings/:id`                                   | edit a booking                                                                   |
+| POST              | `/api/bookings/:id/check-in`, `/check-out`, `/cancel` | stay lifecycle                                                                   |
+| GET               | `/api/bookings/:id/bill`                              | total, paid and balance before check-out                                         |
+| GET               | `/api/backup`                                         | download all rooms and bookings                                                  |
 
 ## Troubleshooting
 
-| Message | Cause and fix |
-|---|---|
-| `JWT_SECRET is not set` | add it to `server/.env` (locally) or Render's Environment settings (online) |
-| `ECONNREFUSED 127.0.0.1:27017` | the server can't find `MONGO_URI`. On Render, add it under Environment |
-| `bad auth : authentication failed` | wrong database username or password in the connection string |
-| `ENOTFOUND` | the cluster address is mistyped, or Atlas network access blocks the connection |
-| `Cannot find module './rooms.js'` | `rooms.js` is missing from `server` |
-| `vite: not found` during the Render build | the root `package.json` build command must include `--include=dev` |
-| Install option missing on a phone | use the `https://` address in Chrome or Safari, not an in-app browser |
+| Message                                   | Cause and fix                                                                  |
+| ----------------------------------------- | ------------------------------------------------------------------------------ |
+| `JWT_SECRET is not set`                   | add it to `server/.env` (locally) or Render's Environment settings (online)    |
+| `ECONNREFUSED 127.0.0.1:27017`            | the server can't find `MONGO_URI`. On Render, add it under Environment         |
+| `bad auth : authentication failed`        | wrong database username or password in the connection string                   |
+| `ENOTFOUND`                               | the cluster address is mistyped, or Atlas network access blocks the connection |
+| `Cannot find module './rooms.js'`         | `rooms.js` is missing from `server`                                            |
+| `vite: not found` during the Render build | the root `package.json` build command must include `--include=dev`             |
+| Install option missing on a phone         | use the `https://` address in Chrome or Safari, not an in-app browser          |
 
 ## Security notes
 
