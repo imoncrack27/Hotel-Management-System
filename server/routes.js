@@ -121,6 +121,10 @@ r.get(
   h(async (_, res) => {
     const [rooms, bks] = await snapshot(),
       T = today();
+    const done = await Booking.find({ status: "checked_out" })
+      .sort({ updatedAt: -1 })
+      .limit(200)
+      .lean();
     res.json(
       rooms.map((x) => {
         const mine = bks.filter((b) => String(b.room) === String(x._id));
@@ -130,6 +134,7 @@ r.get(
           current: mine.find((b) => b.status === "checked_in") || null,
           next:
             mine.find((b) => b.status === "reserved" && upcoming(b)) || null,
+          last: done.find((b) => String(b.room) === String(x._id)) || null,
         };
       })
     );
@@ -419,6 +424,23 @@ r.get(
       arrivals,
       departures,
     });
+  })
+);
+
+// Record a payment, or a refund (negative amount), on any booking that isn't cancelled.
+r.post(
+  "/bookings/:id/payments",
+  h(async (req, res) => {
+    const bk = await Booking.findById(req.params.id),
+      amount = Number(req.body.amount);
+    if (!bk || bk.status === "cancelled")
+      throw new Error("Booking not found, or it was cancelled.");
+    if (!amount) throw new Error("Enter an amount.");
+    if (bill(bk).paid + amount < 0)
+      throw new Error("A refund cannot be more than what was paid.");
+    bk.payments.push({ date: today(), amount });
+    await bk.save();
+    res.json({ booking: bk, ...bill(bk) });
   })
 );
 
