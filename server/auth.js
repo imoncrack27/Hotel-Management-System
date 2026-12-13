@@ -11,8 +11,8 @@ export const login = h(async (req, res) => {
   const u = await User.findOne({ email: email.toLowerCase() });
   if (!u || !(await bcrypt.compare(password, u.password)))
     return res.status(401).json({ error: 'Wrong email or password.' });
-  const token = jwt.sign({ id: u._id, name: u.name }, process.env.JWT_SECRET, { expiresIn: '12h' });
-  res.json({ token, name: u.name });
+  const token = jwt.sign({ id: u._id, name: u.name, role: u.role || 'owner' }, process.env.JWT_SECRET, { expiresIn: '12h' });
+  res.json({ token, name: u.name, role: u.role || 'owner' });
 });
 
 export function auth(req, res, next) {
@@ -23,3 +23,7 @@ export function auth(req, res, next) {
     res.status(401).json({ error: 'Please log in.' });
   }
 }
+
+// Owner-only routes: reports, exports, backups, and room and price management. Tokens from before roles existed belong to the owner.
+export const ownerOnly = (req, res, next) =>
+  !req.user?.role || req.user.role === 'owner' ? next() : res.status(403).json({ error: 'Only the owner account can do this.' });
