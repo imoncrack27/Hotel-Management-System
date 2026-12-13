@@ -25,6 +25,8 @@ export const Room = model(
     rate3: { type: Number, default: 0, min: 0 }, // short-stay prices; 0 = not offered
     rate6: { type: Number, default: 0, min: 0 },
     rate12: { type: Number, default: 0, min: 0 },
+    lockToken: String, // short lease used to book one room at a time
+    lockUntil: Date,
     includedGuests: { type: Number, default: 2, min: 1 }, // guests covered by the room price
     extraPerson: { type: Number, default: 0, min: 0 }, // fee per extra guest, per night
     flag: { type: String, enum: ["", "cleaning", "maintenance"], default: "" },
@@ -46,10 +48,11 @@ export const Booking = model(
       startTime: String, // short stays: 'HH:MM'
       hours: Number, // short stays: 3, 6 or 12
       rate: { type: Number, required: true, min: 0 },
-      payments: [{ date: String, amount: Number }],
+      payments: [{ date: String, at: Date, amount: Number }], // one row per payment; refunds are negative
+      retained: { type: Boolean, default: false }, // cancelled / no-show: advance payment kept
       status: {
         type: String,
-        enum: ["reserved", "checked_in", "checked_out", "cancelled"],
+        enum: ["reserved", "checked_in", "checked_out", "cancelled", "no_show"],
         default: "reserved",
       },
       notes: String,
