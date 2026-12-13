@@ -27,6 +27,8 @@ export const Room = model(
     rate12: { type: Number, default: 0, min: 0 },
     lockToken: String, // short lease used to book one room at a time
     lockUntil: Date,
+    statusBy: String, // who last changed the room's status, and when
+    statusAt: Date,
     includedGuests: { type: Number, default: 2, min: 1 }, // guests covered by the room price
     extraPerson: { type: Number, default: 0, min: 0 }, // fee per extra guest, per night
     flag: { type: String, enum: ["", "cleaning", "maintenance"], default: "" },
@@ -48,7 +50,17 @@ export const Booking = model(
       startTime: String, // short stays: 'HH:MM'
       hours: Number, // short stays: 3, 6 or 12
       rate: { type: Number, required: true, min: 0 },
-      payments: [{ date: String, at: Date, amount: Number }], // one row per payment; refunds are negative
+      payments: [
+        {
+          date: String,
+          at: Date,
+          amount: Number,
+          method: String,
+          reference: String,
+          staff: String,
+          receiptNo: String,
+        },
+      ], // one row per payment; refunds are negative
       retained: { type: Boolean, default: false }, // cancelled / no-show: advance payment kept
       status: {
         type: String,
@@ -59,4 +71,22 @@ export const Booking = model(
     },
     { timestamps: true }
   )
+);
+
+// Receipt numbers: JMV-000001, JMV-000002, ...
+export const Counter = model(
+  "Counter",
+  new Schema({ _id: String, seq: { type: Number, default: 0 } })
+);
+
+// Housekeeping history: every time a room is checked into, cleaned, or sent to maintenance.
+export const RoomLog = model(
+  "RoomLog",
+  new Schema({
+    room: { type: Schema.Types.ObjectId, ref: "Room", index: true },
+    action: String,
+    to: String,
+    by: String,
+    at: { type: Date, default: Date.now },
+  })
 );

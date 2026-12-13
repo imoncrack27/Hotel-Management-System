@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Room } from "../models.js";
+import { Room, Counter } from "../models.js";
 import routes, { _t as t, classify } from "../routes.js";
 
 const D = (s) => Date.parse(s);
@@ -147,4 +147,75 @@ test("the room lock lets one booking in at a time", async () => {
   assert.equal(most, 1);
   assert.equal(done, 6);
   assert.ok(routes);
+});
+
+test("receipts show guest-safe details, with totals as of that payment", () => {
+  const pays = [
+    {
+      _id: "p1",
+      amount: 1000,
+      method: "cash",
+      staff: "Ana",
+      receiptNo: "JMV-000001",
+      date: "2026-12-13",
+    },
+    {
+      _id: "p2",
+      amount: 600,
+      method: "gcash",
+      reference: "GC123",
+      staff: "Ben",
+      receiptNo: "JMV-000002",
+      date: "2026-12-14",
+    },
+  ];
+  const bk = B({
+    _id: "secret-id",
+    guest: "Maria",
+    room: { number: "GH1", type: "Guest House" },
+    checkIn: "2026-12-13",
+    checkOut: "2026-12-15",
+    rate: 1000,
+    extra: 300,
+    payments: pays,
+    status: "checked_in",
+  });
+  const a = t.receiptData(bk, pays[0]),
+    c = t.receiptData(bk, pays[1]);
+  assert.deepEqual(
+    [a.total, a.paidToDate, a.balance, a.room.number],
+    [2600, 1000, 1600, "GH1"]
+  );
+  assert.deepEqual(
+    [c.amount, c.paidToDate, c.balance, c.method, c.reference, c.staff],
+    [600, 1600, 1000, "gcash", "GC123", "Ben"]
+  );
+  assert.equal(a.lodge, "Jade Mountain View");
+  assert.ok(!JSON.stringify(a).includes("secret-id"));
+});
+
+test("every payment keeps its method, reference, staff member and receipt number", async () => {
+  let seq = 0;
+  Counter.findOneAndUpdate = async () => ({ seq: ++seq });
+  const bk = { payments: [] };
+  const p1 = await t.addPayment(
+    bk,
+    500,
+    { method: "gcash", reference: " REF1 " },
+    { user: { name: "Ana" } }
+  );
+  const p2 = await t.addPayment(bk, 200, {}, { user: { name: "Ben" } });
+  assert.deepEqual(
+    [p1.method, p1.reference, p1.staff, p1.receiptNo],
+    ["gcash", "REF1", "Ana", "JMV-000001"]
+  );
+  assert.deepEqual(
+    [p2.method, p2.staff, p2.receiptNo],
+    ["cash", "Ben", "JMV-000002"]
+  );
+  assert.equal(bk.payments.length, 2);
+  await assert.rejects(
+    t.addPayment(bk, 100, { method: "bitcoin" }, {}),
+    /payment method/
+  );
 });
