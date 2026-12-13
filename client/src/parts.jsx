@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, today, addDays, fd, money, nights, LABEL } from "./lib";
 
 export const Pill = ({ s, label }) => (
-  <span className="pill" data-s={s}>
+  <span className="pill" data-s={s === "no_show" ? "cancelled" : s}>
     {label || LABEL[s]}
   </span>
 );
@@ -23,7 +23,13 @@ const Field = ({ label, wide, ...p }) => (
     <input {...p} />
   </label>
 );
-const nowHM = () => new Date().toTimeString().slice(0, 5);
+const nowHM = () =>
+  new Date().toLocaleTimeString("en-GB", {
+    timeZone: "Asia/Manila",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 const stay = (b) =>
   b.kind === "short"
     ? `${fd(b.checkIn)}, ${b.startTime} · ${b.hours}-hour stay`
@@ -31,33 +37,70 @@ const stay = (b) =>
         nights(b) > 1 ? "s" : ""
       }`;
 
-// Money owed on a booking: planned total, paid so far, balance.
+// Money on a booking. The server works these out (b.pay); the fallback keeps an older server working.
 export const calc = (b) => {
+  if (b.pay)
+    return { total: b.pay.total, paid: b.pay.paid, bal: b.pay.balance };
   const total =
       b.kind === "short" ? b.rate : nights(b) * (b.rate + (b.extra || 0)),
     paid = b.payments.reduce((s, p) => s + p.amount, 0);
   return { total, paid, bal: total - paid };
 };
-// ['paid' | 'due' | 'refund', label], or null for cancelled bookings
+// [state, label] for the payment label, or null when there is nothing to show
 export const payStatus = (b) => {
-  if (b.status === "cancelled") return null;
-  const { bal } = calc(b);
-  return bal > 0
-    ? ["due", `Balance due ${money(bal)}`]
-    : bal < 0
-    ? ["refund", `Refund due ${money(-bal)}`]
-    : ["paid", "Fully paid"];
+  const { paid, bal } = calc(b),
+    closed = b.status === "cancelled" || b.status === "no_show";
+  const s =
+    b.pay?.state ??
+    (closed
+      ? paid > 0
+        ? "kept"
+        : "none"
+      : bal < 0
+      ? "overpaid"
+      : bal === 0
+      ? "paid"
+      : paid <= 0
+      ? "unpaid"
+      : "partial");
+  return (
+    {
+      paid: ["paid", "Fully paid"],
+      partial: ["partial", "Partially paid"],
+      unpaid: ["unpaid", "Unpaid"],
+      overpaid: ["overpaid", `Refund due ${money(-bal)}`],
+      refunded: ["refunded", "Refunded"],
+      kept: ["kept", `Deposit kept ${money(paid)}`],
+    }[s] || null
+  );
 };
-const PAYCOLOR = { paid: "available", due: "maintenance", refund: "occupied" };
+export const owes = (ps) => !!ps && (ps[0] === "partial" || ps[0] === "unpaid");
+const PAYCOLOR = {
+  paid: "available",
+  partial: "reserved",
+  unpaid: "maintenance",
+  overpaid: "occupied",
+  refunded: "checked_out",
+  kept: "cleaning",
+};
 export const PayPill = ({ ps }) => <Pill s={PAYCOLOR[ps[0]]} label={ps[1]} />;
+const subPay = (b) => {
+  const { paid, bal } = calc(b);
+  return (
+    (paid > 0 ? " · Paid " + money(paid) : "") +
+    (bal > 0 ? " · Due " + money(bal) : "")
+  );
+};
 
 export function BookingRow({ b, ctx, cal }) {
-  const [paying, setPaying] = useState(false);
+  const [modal, setModal] = useState(null); // 'pay' | 'cancel' | 'no-show'
   const ps = payStatus(b),
     live = b.status === "reserved" || b.status === "checked_in";
-  const swap = cal && b.status === "reserved" && ps?.[0] === "due"; // in the calendar, "Balance due" takes the place of "Reserved"
+  const swap = cal && b.status === "reserved" && owes(ps); // in the calendar, "Balance due" takes the place of "Reserved"
+  const pill = swap ? ["unpaid", `Balance due ${money(calc(b).bal)}`] : ps;
   const post = (a, msg) =>
     ctx.run(() => api(`/bookings/${b._id}/${a}`, { method: "POST" }), msg);
+  const due = b.status === "reserved" && b.checkIn <= today();
   return (
     <>
       <div className="row">
@@ -68,13 +111,13 @@ export function BookingRow({ b, ctx, cal }) {
             {swap ? "Reserved · " : ""}
             {stay(b)}
             {b.phone ? " · " + b.phone : ""}
-            {calc(b).paid > 0 ? " · Paid " + money(calc(b).paid) : ""}
+            {subPay(b)}
           </span>
         </div>
         {!swap && <Pill s={b.status} />}
-        {ps && <PayPill ps={ps} />}
+        {pill && <PayPill ps={pill} />}
         <div className="acts">
-          {b.status === "reserved" && b.checkIn <= today() && (
+          {due && (
             <button
               className="btn sm"
               onClick={() => post("check-in", "Checked in")}
@@ -82,14 +125,16 @@ export function BookingRow({ b, ctx, cal }) {
               Check in
             </button>
           )}
-          {b.status === "reserved" && (
+          {due && (
             <button
               className="btn sm ghost"
-              onClick={() =>
-                confirm("Cancel this reservation?") &&
-                post("cancel", "Reservation cancelled")
-              }
+              onClick={() => setModal("no-show")}
             >
+              No-show
+            </button>
+          )}
+          {b.status === "reserved" && (
+            <button className="btn sm ghost" onClick={() => setModal("cancel")}>
               Cancel
             </button>
           )}
@@ -109,14 +154,24 @@ export function BookingRow({ b, ctx, cal }) {
               Edit
             </button>
           )}
-          {ps && ps[0] !== "paid" && (
-            <button className="btn sm ghost" onClick={() => setPaying(true)}>
-              {ps[0] === "due" ? "Take payment" : "Record refund"}
+          {(owes(ps) || ps?.[0] === "overpaid" || ps?.[0] === "kept") && (
+            <button className="btn sm ghost" onClick={() => setModal("pay")}>
+              {owes(ps) ? "Take payment" : "Record refund"}
             </button>
           )}
         </div>
       </div>
-      {paying && <PayModal b={b} ctx={ctx} onClose={() => setPaying(false)} />}
+      {modal === "pay" && (
+        <PayModal b={b} ctx={ctx} onClose={() => setModal(null)} />
+      )}
+      {(modal === "cancel" || modal === "no-show") && (
+        <CloseModal
+          b={b}
+          kind={modal}
+          ctx={ctx}
+          onClose={() => setModal(null)}
+        />
+      )}
     </>
   );
 }
@@ -155,6 +210,7 @@ export function PayModal({ b, ctx, onClose }) {
         label={refund ? "Refund amount" : "Amount received"}
         type="number"
         min="1"
+        max={Math.abs(bal)}
         value={amt}
         onChange={(e) => setAmt(e.target.value)}
       />
@@ -165,6 +221,59 @@ export function PayModal({ b, ctx, onClose }) {
         <button className="btn" onClick={go}>
           {refund ? "Record refund" : "Record payment"}
         </button>
+      </div>
+    </Modal>
+  );
+}
+
+export function CloseModal({ b, kind, ctx, onClose }) {
+  const paid = calc(b).paid,
+    noShow = kind === "no-show";
+  const go = (refund) =>
+    ctx.run(
+      async () => {
+        await api(`/bookings/${b._id}/${kind}`, {
+          method: "POST",
+          body: paid > 0 ? { refund } : {},
+        });
+        onClose();
+        ctx.close();
+      },
+      noShow ? "Marked as no-show" : "Reservation cancelled"
+    );
+  return (
+    <Modal
+      title={
+        noShow
+          ? `Mark ${b.guest} as a no-show?`
+          : `Cancel ${b.guest}'s reservation?`
+      }
+      close={onClose}
+    >
+      <p className="mute">
+        The room becomes free for those dates.
+        {paid > 0
+          ? ` ${money(paid)} has been paid. What should happen to it?`
+          : ""}
+      </p>
+      <div className="acts">
+        <button className="btn ghost" onClick={onClose}>
+          Go back
+        </button>
+        {paid > 0 ? (
+          <>
+            <button className="btn ghost" onClick={() => go(false)}>
+              Keep {money(paid)}
+            </button>
+            <button className="btn" onClick={() => go(true)}>
+              Refund {money(paid)}
+            </button>
+          </>
+        ) : (
+          <button className="btn" onClick={() => go()}>
+            Confirm
+          </button>
+        )}
       </div>
     </Modal>
   );
@@ -432,12 +541,8 @@ export function BookingForm({ b, pre, ctx }) {
                 <div className="w sum" style={{ gridColumn: "1/-1" }}>
                   <b>Payments</b>
                   <span>
-                    Total {money(total)} · Paid {money(paid)} ·{" "}
-                    {bal > 0
-                      ? "Balance " + money(bal)
-                      : bal < 0
-                      ? "Refund due " + money(-bal)
-                      : "Fully paid"}
+                    Total {money(total)} · Paid {money(paid)} · Balance{" "}
+                    {money(Math.max(bal, 0))} · <b>{payStatus(b)?.[1]}</b>
                   </span>
                   {b.payments.map((p, i) => (
                     <span key={i} className="mute">
@@ -450,15 +555,17 @@ export function BookingForm({ b, pre, ctx }) {
                   {!b.payments.length && (
                     <span className="mute">No payments recorded yet.</span>
                   )}
-                  <div>
-                    <button
-                      type="button"
-                      className="btn sm"
-                      onClick={() => setPaying(true)}
-                    >
-                      {bal < 0 ? "Record refund" : "Take payment"}
-                    </button>
-                  </div>
+                  {bal !== 0 && (
+                    <div>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => setPaying(true)}
+                      >
+                        {bal < 0 ? "Record refund" : "Take payment"}
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })()}
@@ -596,9 +703,9 @@ export function RoomModal({ r, ctx }) {
           return (
             <p>
               Last guest: <b>{r.last.guest}</b> <PayPill ps={ps} />{" "}
-              {ps[0] !== "paid" && (
+              {(owes(ps) || ps[0] === "overpaid") && (
                 <button className="btn sm" onClick={() => setPaying(true)}>
-                  {ps[0] === "due" ? "Take payment" : "Record refund"}
+                  {owes(ps) ? "Take payment" : "Record refund"}
                 </button>
               )}
             </p>
