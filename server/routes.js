@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { randomUUID } from "crypto";
-import { Room, Booking } from "./models.js";
+import { Room, Booking, Counter, RoomLog } from "./models.js";
 import { h } from "./auth.js";
 
 const r = Router();
@@ -91,8 +91,10 @@ const withRoomLock = async (roomId, fn) => {
   );
 };
 const blocked = async (room) =>
-  room.flag
-    ? `Room is marked ${room.flag}.`
+  room.flag === "cleaning"
+    ? "This room still needs cleaning. Mark it clean first."
+    : room.flag
+    ? "This room is under maintenance."
     : (await Booking.exists({ room: room._id, status: "checked_in" }))
     ? "A guest is still checked in."
     : "";
@@ -122,6 +124,45 @@ const bill = (b, out = b.checkOut) => {
     paid,
     balance: total - paid,
   };
+};
+
+// ---- Payments: every payment is its own record (amount, time, method, reference, staff, receipt number). Nothing is overwritten.
+const METHODS = ["cash", "gcash", "card", "bank", "other"];
+const staffName = (req) => req?.user?.name || "Staff";
+const nextReceipt = async () =>
+  "JMV-" +
+  String(
+    (
+      await Counter.findOneAndUpdate(
+        { _id: "receipt" },
+        { $inc: { seq: 1 } },
+        { upsert: true, new: true }
+      )
+    ).seq
+  ).padStart(6, "0");
+const addPayment = async (bk, amount, body, req) => {
+  const method = body.method || "cash";
+  if (!METHODS.includes(method)) throw new Error("Choose a payment method.");
+  bk.payments.push({
+    date: today(),
+    at: new Date(),
+    amount,
+    method,
+    reference: String(body.reference || "")
+      .trim()
+      .slice(0, 80),
+    staff: staffName(req),
+    receiptNo: await nextReceipt(),
+  });
+  return bk.payments[bk.payments.length - 1];
+};
+// Housekeeping history for a room, plus who last changed it.
+const roomEvent = async (roomId, to, action, req) => {
+  await RoomLog.create({ room: roomId, to, action, by: staffName(req) });
+  await Room.updateOne(
+    { _id: roomId },
+    { statusBy: staffName(req), statusAt: new Date() }
+  );
 };
 
 // The one place that decides what a booking costs and whether it is paid.
@@ -154,6 +195,37 @@ const payInfo = (b) => {
 };
 const withPay = (b) => ({ ...b, pay: payInfo(b) }),
   wp = (b) => (b ? withPay(b) : null);
+
+// What a guest receipt shows for one payment: guest-facing details only, nothing internal.
+const receiptData = (bk, p) => {
+  const i = bk.payments.findIndex((x) => String(x._id) === String(p._id));
+  const paidTo = bk.payments.slice(0, i + 1).reduce((s, x) => s + x.amount, 0),
+    { total } = payInfo(bk);
+  return {
+    lodge: "Jade Mountain View",
+    receiptNo: p.receiptNo,
+    issuedAt: p.at || null,
+    date: p.date,
+    guest: bk.guest,
+    room: bk.room?.number
+      ? { number: bk.room.number, type: bk.room.type }
+      : null,
+    kind: bk.kind,
+    checkIn: bk.checkIn,
+    checkOut: bk.checkOut,
+    startTime: bk.startTime || null,
+    hours: bk.hours || null,
+    nights: nightsOf(bk),
+    cancelled: bk.status === "cancelled" || bk.status === "no_show",
+    total,
+    amount: p.amount,
+    paidToDate: paidTo,
+    balance: total - paidTo,
+    method: p.method || "cash",
+    reference: p.reference || "",
+    staff: p.staff || "",
+  };
+};
 
 // Which bookings belong in each dashboard list, for lodge date T. Only reserved and checked-in bookings can appear.
 export const classify = (bks, T) => {
@@ -276,19 +348,43 @@ r.patch(
   "/rooms/:id/flag",
   h(async (req, res) => {
     const flag = req.body.flag || "";
+    if (!["", "cleaning", "maintenance"].includes(flag))
+      throw new Error("Unknown room status.");
     if (
       flag === "maintenance" &&
       (await Booking.exists({ room: req.params.id, status: "checked_in" }))
     )
       throw new Error("Check the guest out before setting maintenance.");
-    res.json(
-      await Room.findByIdAndUpdate(
-        req.params.id,
-        { flag },
-        { new: true, runValidators: true }
-      )
+    const room = await Room.findByIdAndUpdate(
+      req.params.id,
+      { flag },
+      { new: true, runValidators: true }
     );
+    if (!room) throw new Error("Room not found.");
+    await roomEvent(
+      room._id,
+      flag || "available",
+      flag === "cleaning"
+        ? "Marked for cleaning"
+        : flag === "maintenance"
+        ? "Set to maintenance"
+        : "Marked clean and ready",
+      req
+    );
+    res.json(room);
   })
+);
+
+r.get(
+  "/rooms/:id/log",
+  h(async (req, res) =>
+    res.json(
+      await RoomLog.find({ room: req.params.id })
+        .sort({ at: -1 })
+        .limit(12)
+        .lean()
+    )
+  )
 );
 
 r.delete(
@@ -380,14 +476,21 @@ r.post(
         const m = await blocked(room);
         if (m) throw new Error(m);
       }
-      return Booking.create({
+      const doc = new Booking({
         ...full,
         status: walkIn ? "checked_in" : "reserved",
-        payments:
-          advance > 0
-            ? [{ date: today(), at: new Date(), amount: advance }]
-            : [],
+        payments: [],
       });
+      if (advance > 0) await addPayment(doc, advance, req.body, req);
+      await doc.save();
+      if (walkIn)
+        await roomEvent(
+          room._id,
+          "occupied",
+          "Walk-in checked in: " + doc.guest,
+          req
+        );
+      return doc;
     });
     res.status(201).json(withPay(bk.toObject()));
   })
@@ -449,7 +552,9 @@ r.post(
     const m = await blocked(await Room.findById(bk.room));
     if (m) throw new Error(m);
     bk.status = "checked_in";
-    res.json(await bk.save());
+    await bk.save();
+    await roomEvent(bk.room, "occupied", "Guest checked in: " + bk.guest, req);
+    res.json(withPay(bk.toObject()));
   })
 );
 
@@ -479,12 +584,18 @@ r.post(
       throw new Error(
         `The amount collected is more than the balance of ${owed}.`
       );
-    if (collect > 0)
-      bk.payments.push({ date: today(), at: new Date(), amount: collect });
+    const payment =
+      collect > 0 ? await addPayment(bk, collect, req.body, req) : null;
     bk.status = "checked_out";
     await bk.save();
     await Room.findByIdAndUpdate(bk.room, { flag: "cleaning" });
-    res.json({ booking: bk, ...bill(bk) });
+    await roomEvent(
+      bk.room,
+      "cleaning",
+      "Guest checked out, room needs cleaning: " + bk.guest,
+      req
+    );
+    res.json({ booking: bk, payment, ...bill(bk) });
   })
 );
 
@@ -503,7 +614,17 @@ const closeOut = (status) =>
     const paid = bill(bk).paid;
     if (paid > 0) {
       if (req.body.refund === true)
-        bk.payments.push({ date: today(), at: new Date(), amount: -paid });
+        await addPayment(
+          bk,
+          -paid,
+          {
+            method: req.body.method,
+            reference:
+              "Refund: " +
+              (status === "no_show" ? "no-show" : "cancelled booking"),
+          },
+          req
+        );
       else if (req.body.refund === false) bk.retained = true;
       else
         throw new Error(
@@ -574,9 +695,27 @@ r.post(
       throw new Error("A refund cannot be more than what was paid.");
     if (paid + amount > total)
       throw new Error(`That is more than the balance of ${total - paid}.`);
-    bk.payments.push({ date: today(), at: new Date(), amount });
+    const payment = await addPayment(bk, amount, req.body, req);
     await bk.save();
-    res.json({ booking: withPay(bk.toObject()), ...bill(bk) });
+    res.json({ booking: withPay(bk.toObject()), payment, ...bill(bk) });
+  })
+);
+
+// A guest receipt for one payment. Older payments get their receipt number the first time one is printed.
+r.get(
+  "/bookings/:id/receipt/:pid",
+  h(async (req, res) => {
+    const bk = await Booking.findById(req.params.id).populate(
+        "room",
+        "number type"
+      ),
+      p = bk?.payments.id(req.params.pid);
+    if (!p) throw new Error("Payment not found.");
+    if (!p.receiptNo) {
+      p.receiptNo = await nextReceipt();
+      await bk.save();
+    }
+    res.json(receiptData(bk, p));
   })
 );
 
@@ -607,5 +746,8 @@ export const _t = {
   payInfo,
   totalOf,
   withRoomLock,
+  addPayment,
+  receiptData,
+  METHODS,
 };
 export default r;

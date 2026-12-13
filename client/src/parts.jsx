@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api, today, addDays, fd, money, nights, LABEL } from "./lib";
 
 export const Pill = ({ s, label }) => (
@@ -159,8 +160,19 @@ export function BookingRow({ b, ctx, cal }) {
               {owes(ps) ? "Take payment" : "Record refund"}
             </button>
           )}
+          <button className="btn sm ghost" onClick={() => setModal("history")}>
+            Payments
+          </button>
         </div>
       </div>
+      {modal === "history" && (
+        <HistoryModal
+          b={b}
+          ctx={ctx}
+          onClose={() => setModal(null)}
+          onPay={() => setModal("pay")}
+        />
+      )}
       {modal === "pay" && (
         <PayModal b={b} ctx={ctx} onClose={() => setModal(null)} />
       )}
@@ -182,21 +194,272 @@ export const List = ({ items, ctx, cal }) =>
     <p className="mute">Nothing here.</p>
   );
 
+const METHODS = [
+  ["cash", "Cash"],
+  ["gcash", "GCash"],
+  ["card", "Card"],
+  ["bank", "Bank transfer"],
+  ["other", "Other"],
+];
+const methodName = (m) => (METHODS.find((x) => x[0] === m) || [0, "Cash"])[1];
+const when = (p) =>
+  p.at
+    ? new Date(p.at).toLocaleString("en-PH", {
+        timeZone: "Asia/Manila",
+        day: "numeric",
+        month: "short",
+        hour: "numeric",
+        minute: "2-digit",
+      })
+    : fd(p.date);
+
+// Payment method and reference number, shared by every payment form.
+function PayFields({ v, set }) {
+  return (
+    <>
+      <label>
+        Payment method
+        <select
+          value={v.method}
+          onChange={(e) => set("method", e.target.value)}
+        >
+          {METHODS.map(([k, l]) => (
+            <option key={k} value={k}>
+              {l}
+            </option>
+          ))}
+        </select>
+      </label>
+      <Field
+        label="Reference no. or note (optional)"
+        maxLength="80"
+        value={v.reference}
+        onChange={(e) => set("reference", e.target.value)}
+      />
+    </>
+  );
+}
+
+// The audit trail: every payment and refund in the order it happened, with totals.
+export function HistoryModal({ b, ctx, onClose, onPay }) {
+  const [rc, setRc] = useState(null),
+    { total, paid, bal } = calc(b),
+    ps = payStatus(b);
+  const list = [...b.payments].sort((x, y) =>
+    String(x.at || x.date).localeCompare(String(y.at || y.date))
+  );
+  return (
+    <>
+      <Modal title={`Payments: ${b.guest}`} close={onClose}>
+        {list.length ? (
+          list.map((p) => (
+            <div
+              key={p._id}
+              className="row"
+              style={{ gridTemplateColumns: "1fr auto" }}
+            >
+              <div className="rm">
+                <b>
+                  {p.amount < 0
+                    ? "Refund " + money(-p.amount)
+                    : money(p.amount)}
+                </b>
+                <span>
+                  {when(p)} · {methodName(p.method)}
+                  {p.reference ? " · " + p.reference : ""} · received by{" "}
+                  {p.staff || "staff"}
+                  {p.receiptNo ? " · " + p.receiptNo : ""}
+                </span>
+              </div>
+              <button className="btn sm ghost" onClick={() => setRc(p._id)}>
+                Receipt
+              </button>
+            </div>
+          ))
+        ) : (
+          <p className="mute">No payments recorded yet.</p>
+        )}
+        <div className="sum" style={{ marginTop: 12 }}>
+          <span>
+            Total {money(total)} · Received {money(paid)}
+          </span>
+          <b>
+            {bal > 0
+              ? "Remaining balance " + money(bal)
+              : bal < 0
+              ? "Refund due " + money(-bal)
+              : "Nothing owing"}
+          </b>
+        </div>
+        <div className="acts">
+          <button className="btn ghost" onClick={onClose}>
+            Close
+          </button>
+          {(owes(ps) || ps?.[0] === "overpaid") && (
+            <button className="btn" onClick={onPay}>
+              {owes(ps) ? "Take payment" : "Record refund"}
+            </button>
+          )}
+        </div>
+      </Modal>
+      {rc && <ReceiptModal bid={b._id} pid={rc} onClose={() => setRc(null)} />}
+    </>
+  );
+}
+
+// A printable receipt. Works for 80 mm thermal printers and for A4 or Letter paper.
+export function ReceiptModal({ bid, pid, onClose }) {
+  const [r, setR] = useState(null),
+    [err, setErr] = useState(""),
+    [paper, setPaper] = useState("thermal"),
+    [root, setRoot] = useState(null);
+  useEffect(() => {
+    api(`/bookings/${bid}/receipt/${pid}`)
+      .then(setR)
+      .catch((e) => setErr(e.message));
+  }, []);
+  useEffect(() => {
+    const d = document.createElement("div");
+    d.id = "print-root";
+    document.body.appendChild(d);
+    setRoot(d);
+    return () => d.remove();
+  }, []);
+  const css = `#print-root{display:none}
+.rc{font:12px/1.5 "Courier New",monospace;color:#000;background:#fff;margin:0 auto}.rc.thermal{width:72mm}.rc.a4{width:115mm;font-size:13px}
+.rc img{display:block;margin:0 auto 4px;max-width:34mm;filter:grayscale(1) contrast(1.3)}.rc h3{text-align:center;margin:0;font-size:15px}
+.rc .c{text-align:center}.rc hr{border:0;border-top:1px dashed #000;margin:6px 0}.rc .l{display:flex;justify-content:space-between;gap:10px}.rc .t{font-weight:700}
+@page{size:${paper === "thermal" ? "80mm auto" : "A4"};margin:${
+    paper === "thermal" ? "3mm" : "15mm"
+  }}
+@media print{#root{display:none!important}#print-root{display:block!important}}`;
+  const Body = () => {
+    const L = (a, c, k) => (
+      <div className={"l " + (k || "")}>
+        <span>{a}</span>
+        <span>{c}</span>
+      </div>
+    );
+    const issued = r.issuedAt
+      ? new Date(r.issuedAt).toLocaleString("en-PH", {
+          timeZone: "Asia/Manila",
+          dateStyle: "medium",
+          timeStyle: "short",
+        })
+      : fd(r.date);
+    return (
+      <div className={"rc " + paper}>
+        <img src="/logo.png" alt="" />
+        <h3>Jade Mountain View</h3>
+        <div className="c">
+          {r.amount < 0 ? "REFUND RECEIPT" : "PAYMENT RECEIPT"}
+        </div>
+        <hr />
+        {L("Receipt no.", r.receiptNo)}
+        {L("Date", issued)}
+        <hr />
+        {L("Guest", r.guest)}
+        {r.room && L("Room", `${r.room.number} (${r.room.type})`)}
+        {r.kind === "short" ? (
+          L("Stay", `${fd(r.checkIn)}, ${r.startTime}, ${r.hours} hours`)
+        ) : (
+          <>
+            {L("Check-in", fd(r.checkIn))}
+            {L("Check-out", fd(r.checkOut))}
+          </>
+        )}
+        {r.cancelled && <div className="c">Booking cancelled</div>}
+        <hr />
+        {L("Total amount", money(r.total))}
+        {L(
+          r.amount < 0 ? "Amount refunded" : "Amount paid",
+          money(Math.abs(r.amount)),
+          "t"
+        )}
+        {L("Paid to date", money(r.paidToDate))}
+        {L("Balance", money(Math.max(r.balance, 0)), "t")}
+        <hr />
+        {L("Method", methodName(r.method))}
+        {r.reference && L("Reference", r.reference)}
+        {L("Received by", r.staff || "")}
+        <hr />
+        <div className="c">Thank you for staying with us!</div>
+      </div>
+    );
+  };
+  return (
+    <>
+      <Modal title="Receipt" close={onClose}>
+        {err && <p className="err">{err}</p>}
+        {r ? (
+          <>
+            <style>{css}</style>
+            <div
+              style={{
+                background: "#fff",
+                color: "#000",
+                padding: 10,
+                borderRadius: 10,
+                overflow: "auto",
+              }}
+            >
+              <Body />
+            </div>
+            <div className="acts">
+              <select
+                style={{ width: "auto" }}
+                value={paper}
+                onChange={(e) => setPaper(e.target.value)}
+              >
+                <option value="thermal">80 mm receipt</option>
+                <option value="a4">A4 or Letter</option>
+              </select>
+              <button className="btn ghost" onClick={onClose}>
+                Close
+              </button>
+              <button className="btn" onClick={() => window.print()}>
+                Print
+              </button>
+            </div>
+          </>
+        ) : (
+          !err && <p className="mute">Loading...</p>
+        )}
+      </Modal>
+      {root && r && createPortal(<Body />, root)}
+    </>
+  );
+}
+
 export function PayModal({ b, ctx, onClose }) {
   const { total, paid, bal } = calc(b),
-    refund = bal < 0,
-    [amt, setAmt] = useState(Math.abs(bal) || "");
-  const go = () =>
-    ctx.run(
-      async () => {
-        await api(`/bookings/${b._id}/payments`, {
-          method: "POST",
-          body: { amount: refund ? -amt : +amt },
-        });
-        onClose();
-        ctx.close();
-      },
-      refund ? "Refund recorded" : "Payment recorded"
+    refund = bal < 0;
+  const [amt, setAmt] = useState(Math.abs(bal) || ""),
+    [v, setV] = useState({ method: "cash", reference: "" }),
+    [done, setDone] = useState(null);
+  const go = async () => {
+    try {
+      const r = await api(`/bookings/${b._id}/payments`, {
+        method: "POST",
+        body: { amount: refund ? -amt : +amt, ...v },
+      });
+      ctx.toast(refund ? "Refund recorded" : "Payment recorded");
+      setDone(r.payment._id);
+    } catch (e) {
+      ctx.toast(e.message, true);
+    }
+  };
+  if (done)
+    return (
+      <ReceiptModal
+        bid={b._id}
+        pid={done}
+        onClose={() => {
+          ctx.bump();
+          onClose();
+          ctx.close();
+        }}
+      />
     );
   return (
     <Modal title={refund ? "Record refund" : "Take payment"} close={onClose}>
@@ -206,14 +469,17 @@ export function PayModal({ b, ctx, onClose }) {
         <span>Paid {money(paid)}</span>
         <b>{refund ? "Refund due " + money(-bal) : "Balance " + money(bal)}</b>
       </div>
-      <Field
-        label={refund ? "Refund amount" : "Amount received"}
-        type="number"
-        min="1"
-        max={Math.abs(bal)}
-        value={amt}
-        onChange={(e) => setAmt(e.target.value)}
-      />
+      <div className="f">
+        <Field
+          label={refund ? "Refund amount" : "Amount received"}
+          type="number"
+          min="1"
+          max={Math.abs(bal)}
+          value={amt}
+          onChange={(e) => setAmt(e.target.value)}
+        />
+        <PayFields v={v} set={(k, x) => setV((o) => ({ ...o, [k]: x }))} />
+      </div>
       <div className="acts">
         <button className="btn ghost" onClick={onClose}>
           Go back
@@ -309,6 +575,8 @@ export function BookingForm({ b, pre, ctx }) {
           guests: 1,
           notes: "",
           advance: 0,
+          method: "cash",
+          reference: "",
           walkIn: false,
         }
   );
@@ -317,7 +585,8 @@ export function BookingForm({ b, pre, ctx }) {
     key = useRef(f.kind + f.hours);
   const [rooms, setRooms] = useState([]),
     [err, setErr] = useState(""),
-    [paying, setPaying] = useState(false);
+    [paying, setPaying] = useState(false),
+    [rcpt, setRcpt] = useState(null);
   const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
 
   // Only rooms that are free for the chosen dates are offered.
@@ -357,7 +626,7 @@ export function BookingForm({ b, pre, ctx }) {
     e.preventDefault();
     setErr("");
     try {
-      await api(b ? `/bookings/${b._id}` : "/bookings", {
+      const saved = await api(b ? `/bookings/${b._id}` : "/bookings", {
         method: b ? "PUT" : "POST",
         body: {
           ...f,
@@ -369,7 +638,6 @@ export function BookingForm({ b, pre, ctx }) {
             : { startTime: undefined, hours: undefined }),
         },
       });
-      ctx.close();
       ctx.toast(
         b
           ? "Booking updated"
@@ -377,7 +645,12 @@ export function BookingForm({ b, pre, ctx }) {
           ? "Walk-in checked in"
           : "Reservation saved"
       );
-      ctx.bump();
+      if (!b && saved.payments?.length)
+        setRcpt({ bid: saved._id, pid: saved.payments[0]._id });
+      else {
+        ctx.close();
+        ctx.bump();
+      }
     } catch (x) {
       setErr(x.message);
     }
@@ -528,6 +801,7 @@ export function BookingForm({ b, pre, ctx }) {
               onChange={(e) => set("advance", e.target.value)}
             />
           )}
+          {!b && +f.advance > 0 && <PayFields v={f} set={set} />}
           <Field
             wide
             label="Notes"
@@ -546,10 +820,13 @@ export function BookingForm({ b, pre, ctx }) {
                   </span>
                   {b.payments.map((p, i) => (
                     <span key={i} className="mute">
-                      {fd(p.date)}:{" "}
+                      {when(p)}:{" "}
                       {p.amount < 0
                         ? "Refund " + money(-p.amount)
-                        : money(p.amount)}
+                        : money(p.amount)}{" "}
+                      · {methodName(p.method)}
+                      {p.reference ? " · " + p.reference : ""} ·{" "}
+                      {p.staff || "staff"}
                     </span>
                   ))}
                   {!b.payments.length && (
@@ -591,13 +868,25 @@ export function BookingForm({ b, pre, ctx }) {
       {paying && b && (
         <PayModal b={b} ctx={ctx} onClose={() => setPaying(false)} />
       )}
+      {rcpt && (
+        <ReceiptModal
+          bid={rcpt.bid}
+          pid={rcpt.pid}
+          onClose={() => {
+            ctx.close();
+            ctx.bump();
+          }}
+        />
+      )}
     </Modal>
   );
 }
 
 export function Checkout({ b, ctx }) {
   const [bill, setBill] = useState(),
-    [c, setC] = useState(0);
+    [c, setC] = useState(0),
+    [v, setV] = useState({ method: "cash", reference: "" }),
+    [done, setDone] = useState(null);
   useEffect(() => {
     api(`/bookings/${b._id}/bill`).then((x) => {
       setBill(x);
@@ -608,10 +897,8 @@ export function Checkout({ b, ctx }) {
     try {
       const r = await api(`/bookings/${b._id}/check-out`, {
         method: "POST",
-        body: { collect: +c },
+        body: { collect: +c, ...v },
       });
-      ctx.close();
-      ctx.bump();
       ctx.toast(
         r.balance > 0
           ? `Checked out. Balance due ${money(r.balance)}.`
@@ -620,10 +907,26 @@ export function Checkout({ b, ctx }) {
           : "Checked out. Fully paid.",
         r.balance > 0
       );
+      if (r.payment) setDone(r.payment._id);
+      else {
+        ctx.close();
+        ctx.bump();
+      }
     } catch (e) {
       ctx.toast(e.message, true);
     }
   };
+  if (done)
+    return (
+      <ReceiptModal
+        bid={b._id}
+        pid={done}
+        onClose={() => {
+          ctx.close();
+          ctx.bump();
+        }}
+      />
+    );
   return (
     <Modal title={"Check out " + b.guest} close={ctx.close}>
       {bill ? (
@@ -644,12 +947,20 @@ export function Checkout({ b, ctx }) {
             </b>
           </div>
           {bill.balance > 0 && (
-            <Field
-              label="Collect now"
-              type="number"
-              value={c}
-              onChange={(e) => setC(e.target.value)}
-            />
+            <div className="f">
+              <Field
+                label="Collect now"
+                type="number"
+                min="0"
+                max={bill.balance}
+                value={c}
+                onChange={(e) => setC(e.target.value)}
+              />
+              <PayFields
+                v={v}
+                set={(k, x) => setV((o) => ({ ...o, [k]: x }))}
+              />
+            </div>
           )}
           <div className="acts">
             <button className="btn ghost" onClick={ctx.close}>
@@ -668,7 +979,13 @@ export function Checkout({ b, ctx }) {
 }
 
 export function RoomModal({ r, ctx }) {
-  const [paying, setPaying] = useState(false);
+  const [paying, setPaying] = useState(false),
+    [log, setLog] = useState([]);
+  useEffect(() => {
+    api(`/rooms/${r._id}/log`)
+      .then(setLog)
+      .catch(() => {});
+  }, []);
   const flag = (f, msg) =>
     ctx.run(async () => {
       await api(`/rooms/${r._id}/flag`, { method: "PATCH", body: { flag: f } });
@@ -713,6 +1030,20 @@ export function RoomModal({ r, ctx }) {
         })()}
       {paying && (
         <PayModal b={r.last} ctx={ctx} onClose={() => setPaying(false)} />
+      )}
+      {log.length > 0 && (
+        <>
+          <h3>Recent activity</h3>
+          {log.slice(0, 5).map((e) => (
+            <p
+              key={e._id}
+              className="mute"
+              style={{ margin: "2px 0", fontSize: 12 }}
+            >
+              {when({ at: e.at })} · {e.action} · {e.by}
+            </p>
+          ))}
+        </>
       )}
       <div className="acts">
         {r.status === "cleaning" && (
