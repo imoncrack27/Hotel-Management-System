@@ -1,15 +1,16 @@
 import { Router } from "express";
+import { randomUUID } from "crypto";
 import { Room, Booking } from "./models.js";
 import { h } from "./auth.js";
 
 const r = Router();
 const LIVE = ["reserved", "checked_in"];
-const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, server timezone
-const addDay = (s) => {
-  const d = new Date(s + "T00:00:00");
-  d.setDate(d.getDate() + 1);
-  return d.toLocaleDateString("en-CA");
-};
+// The lodge runs on Philippine time (UTC+8, no daylight saving), whatever time zone the server is in.
+const ymdAt = (ms) => new Date(ms + 8 * 36e5).toISOString().slice(0, 10); // instant -> lodge date (YYYY-MM-DD)
+const today = () => ymdAt(Date.now());
+const addDays = (s, n) =>
+  new Date(Date.parse(s + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
+const addDay = (s) => addDays(s, 1);
 const okDates = (a, b) =>
   /^\d{4}-\d{2}-\d{2}$/.test(a) && /^\d{4}-\d{2}-\d{2}$/.test(b) && b > a;
 const pick = (o, keys) =>
@@ -22,7 +23,7 @@ const rx = (s) =>
 // Night stays run from CHECKIN_TIME (arrival day) to CHECKOUT_TIME (departure day). Short stays run from their start time for 3, 6 or 12 hours.
 const IN_T = process.env.CHECKIN_TIME || "14:00",
   OUT_T = process.env.CHECKOUT_TIME || "12:00";
-const at = (d, t) => new Date(`${d}T${t}:00`).getTime();
+const at = (d, t) => new Date(`${d}T${t}:00+08:00`).getTime();
 const span = (b) =>
   b.kind === "short"
     ? [at(b.checkIn, b.startTime), at(b.checkIn, b.startTime) + b.hours * 36e5]
@@ -33,8 +34,7 @@ const shortOk = (b) =>
   okTime(b.startTime) &&
   [3, 6, 12].includes(+b.hours);
 const finish = (b) => {
-  if (b.kind === "short")
-    b.checkOut = new Date(span(b)[1]).toLocaleDateString("en-CA");
+  if (b.kind === "short") b.checkOut = ymdAt(span(b)[1]);
   return b;
 }; // a short stay can end after midnight
 const upcoming = (b) =>
@@ -60,6 +60,36 @@ const free = async (room, b, skip) =>
       ...(skip && { _id: { $ne: skip } }),
     }).lean()
   );
+// One booking at a time per room: take a short lease on the room, re-check availability, save, release.
+// This works on any MongoDB setup (no transactions needed) and across several server instances.
+const withRoomLock = async (roomId, fn) => {
+  const token = randomUUID();
+  for (let i = 0; i < 25; i++) {
+    const got = await Room.findOneAndUpdate(
+      {
+        _id: roomId,
+        $or: [{ lockUntil: null }, { lockUntil: { $lt: new Date() } }],
+      },
+      { lockToken: token, lockUntil: new Date(Date.now() + 10000) }
+    );
+    if (got) {
+      try {
+        return await fn();
+      } finally {
+        await Room.updateOne(
+          { _id: roomId, lockToken: token },
+          { lockToken: null, lockUntil: null }
+        );
+      }
+    }
+    if (!(await Room.exists({ _id: roomId })))
+      throw new Error("Room not found.");
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  throw new Error(
+    "Someone else is booking this room right now. Please try again."
+  );
+};
 const blocked = async (room) =>
   room.flag
     ? `Room is marked ${room.flag}.`
@@ -76,25 +106,72 @@ const effOut = (b) => {
       : addDay(b.checkIn)
     : b.checkOut;
 };
-const bill = (b, out = b.checkOut) => {
-  const short = b.kind === "short";
-  const nights = short
+const nightsOf = (b, out = b.checkOut) =>
+  b.kind === "short"
     ? 0
     : Math.round((Date.parse(out) - Date.parse(b.checkIn)) / 864e5);
-  const total = short ? b.rate : nights * (b.rate + (b.extra || 0)),
-    paid = b.payments.reduce((s, p) => s + p.amount, 0);
+const totalOf = (b, out = b.checkOut) =>
+  b.kind === "short" ? b.rate : nightsOf(b, out) * (b.rate + (b.extra || 0));
+const bill = (b, out = b.checkOut) => {
+  const total = totalOf(b, out),
+    paid = (b.payments || []).reduce((s, p) => s + p.amount, 0);
   return {
-    nights,
-    hours: short ? b.hours : 0,
+    nights: nightsOf(b, out),
+    hours: b.kind === "short" ? b.hours : 0,
     total,
     paid,
     balance: total - paid,
   };
 };
 
+// The one place that decides what a booking costs and whether it is paid.
+// Cancelled and no-show bookings cost nothing, so any money still held is a refund due, or a deposit the lodge kept.
+const payInfo = (b) => {
+  const closed = b.status === "cancelled" || b.status === "no_show",
+    pays = b.payments || [];
+  const paid = pays.reduce((s, p) => s + p.amount, 0),
+    refunded = -pays
+      .filter((p) => p.amount < 0)
+      .reduce((s, p) => s + p.amount, 0);
+  const total = closed ? 0 : totalOf(b),
+    balance = total - paid;
+  const state = closed
+    ? paid > 0
+      ? b.retained
+        ? "kept"
+        : "overpaid"
+      : refunded > 0
+      ? "refunded"
+      : "none"
+    : balance < 0
+    ? "overpaid"
+    : balance === 0
+    ? "paid"
+    : paid <= 0
+    ? "unpaid"
+    : "partial";
+  return { total, paid, balance, state };
+};
+const withPay = (b) => ({ ...b, pay: payInfo(b) }),
+  wp = (b) => (b ? withPay(b) : null);
+
+// Which bookings belong in each dashboard list, for lodge date T. Only reserved and checked-in bookings can appear.
+export const classify = (bks, T) => {
+  const res = bks.filter((b) => b.status === "reserved"),
+    inn = bks.filter((b) => b.status === "checked_in");
+  return {
+    arrivals: res.filter((b) => b.checkIn === T),
+    tomorrow: res.filter((b) => b.checkIn === addDays(T, 1)),
+    departures: inn.filter((b) => b.checkOut === T),
+    late: res.filter((b) => b.checkIn < T), // were due earlier and never arrived
+    overdue: inn.filter((b) => b.checkOut < T), // should already have left
+  };
+};
+
 const snapshot = () =>
   Promise.all([
     Room.find()
+      .select("-lockToken -lockUntil")
       .sort({ floor: 1, number: 1 })
       .collation({ locale: "en", numericOrdering: true })
       .lean(),
@@ -131,10 +208,9 @@ r.get(
         return {
           ...x,
           status: state(x, bks),
-          current: mine.find((b) => b.status === "checked_in") || null,
-          next:
-            mine.find((b) => b.status === "reserved" && upcoming(b)) || null,
-          last: done.find((b) => String(b.room) === String(x._id)) || null,
+          current: wp(mine.find((b) => b.status === "checked_in")),
+          next: wp(mine.find((b) => b.status === "reserved" && upcoming(b))),
+          last: wp(done.find((b) => String(b.room) === String(x._id))),
         };
       })
     );
@@ -154,6 +230,7 @@ r.get(
       live = await Booking.find({ status: { $in: LIVE } }).lean();
     const busy = live.filter((x) => clash(s, [x])).map((x) => String(x.room));
     const rooms = await Room.find({ flag: { $ne: "maintenance" } })
+      .select("-lockToken -lockUntil")
       .sort({ floor: 1, number: 1 })
       .lean();
     res.json(
@@ -238,10 +315,12 @@ r.get(
     }
     if (q) f.$or = [{ guest: rx(q) }, { phone: rx(q) }];
     res.json(
-      await Booking.find(f)
-        .populate("room", "number type includedGuests extraPerson")
-        .sort({ checkIn: 1 })
-        .lean()
+      (
+        await Booking.find(f)
+          .populate("room", "number type includedGuests extraPerson")
+          .sort({ checkIn: 1 })
+          .lean()
+      ).map(withPay)
     );
   })
 );
@@ -276,23 +355,41 @@ r.post(
     if (!room) throw new Error("Room not found.");
     if (room.flag === "maintenance")
       throw new Error("Room is under maintenance.");
-    if (!(await free(room._id, b)))
-      throw new Error("Room is already booked for that time.");
     const walkIn = !!req.body.walkIn,
       advance = Number(req.body.advance) || 0;
-    if (walkIn) {
-      if (b.checkIn !== today()) throw new Error("A walk-in must start today.");
-      const m = await blocked(room);
-      if (m) throw new Error(m);
-    }
-    const bk = await Booking.create({
+    if (advance < 0) throw new Error("The advance payment cannot be negative.");
+    if (walkIn && b.checkIn !== today())
+      throw new Error("A walk-in must start today.");
+    const full = {
       ...b,
       rate: b.rate ?? (b.kind === "short" ? room["rate" + b.hours] : room.rate),
       extra: extraFor(room, b),
-      status: walkIn ? "checked_in" : "reserved",
-      payments: advance > 0 ? [{ date: today(), amount: advance }] : [],
+    };
+    if (!(full.rate >= 0) || (b.kind === "short" && !(full.rate > 0)))
+      throw new Error(
+        "This room has no price for that stay. Set it under Rooms."
+      );
+    if (advance > totalOf(full))
+      throw new Error(
+        `The advance cannot be more than the total of ${totalOf(full)}.`
+      );
+    const bk = await withRoomLock(room._id, async () => {
+      if (!(await free(room._id, b)))
+        throw new Error("Room is already booked for that time.");
+      if (walkIn) {
+        const m = await blocked(room);
+        if (m) throw new Error(m);
+      }
+      return Booking.create({
+        ...full,
+        status: walkIn ? "checked_in" : "reserved",
+        payments:
+          advance > 0
+            ? [{ date: today(), at: new Date(), amount: advance }]
+            : [],
+      });
     });
-    res.status(201).json(bk);
+    res.status(201).json(withPay(bk.toObject()));
   })
 );
 
@@ -322,11 +419,18 @@ r.put(
       d.checkOut = n.checkOut = finish(n).checkOut;
     } else if (!okDates(n.checkIn, n.checkOut))
       throw new Error("Check-out must be after check-in.");
-    if (!(await free(n.room, n, bk._id)))
-      throw new Error("Room is already booked for that time.");
-    d.extra = extraFor(await Room.findById(n.room), n);
-    Object.assign(bk, d);
-    res.json(await bk.save());
+    const room = await Room.findById(n.room);
+    if (!room) throw new Error("Room not found.");
+    if (room.flag === "maintenance" && String(n.room) !== String(bk.room))
+      throw new Error("Room is under maintenance.");
+    d.extra = extraFor(room, n);
+    const saved = await withRoomLock(room._id, async () => {
+      if (!(await free(room._id, n, bk._id)))
+        throw new Error("Room is already booked for that time.");
+      Object.assign(bk, d);
+      return bk.save();
+    });
+    res.json(withPay(saved.toObject()));
   })
 );
 
@@ -338,6 +442,10 @@ r.post(
       throw new Error("Only reserved bookings can be checked in.");
     if (bk.checkIn > today())
       throw new Error("This guest is not due until " + bk.checkIn + ".");
+    if (!upcoming(bk))
+      throw new Error(
+        "This stay has already ended. Mark it as a no-show instead."
+      );
     const m = await blocked(await Room.findById(bk.room));
     if (m) throw new Error(m);
     bk.status = "checked_in";
@@ -363,8 +471,16 @@ r.post(
     if (!bk || bk.status !== "checked_in")
       throw new Error("Only checked-in guests can be checked out.");
     bk.checkOut = effOut(bk);
-    const collect = Number(req.body.collect) || 0;
-    if (collect > 0) bk.payments.push({ date: today(), amount: collect });
+    const collect = Number(req.body.collect) || 0,
+      owed = bill(bk).balance;
+    if (collect < 0)
+      throw new Error("The amount collected cannot be negative.");
+    if (collect > owed)
+      throw new Error(
+        `The amount collected is more than the balance of ${owed}.`
+      );
+    if (collect > 0)
+      bk.payments.push({ date: today(), at: new Date(), amount: collect });
     bk.status = "checked_out";
     await bk.save();
     await Room.findByIdAndUpdate(bk.room, { flag: "cleaning" });
@@ -372,16 +488,34 @@ r.post(
   })
 );
 
-r.post(
-  "/bookings/:id/cancel",
+// Cancel, or mark a no-show. If money was paid, the request must say whether to refund it or keep it.
+const closeOut = (status) =>
   h(async (req, res) => {
     const bk = await Booking.findById(req.params.id);
     if (!bk || bk.status !== "reserved")
-      throw new Error("Only reserved bookings can be cancelled.");
-    bk.status = "cancelled";
-    res.json(await bk.save());
-  })
-);
+      throw new Error(
+        "Only reserved bookings can be cancelled or marked as no-show."
+      );
+    if (status === "no_show" && bk.checkIn > today())
+      throw new Error(
+        "A booking can only be a no-show once its check-in day has come."
+      );
+    const paid = bill(bk).paid;
+    if (paid > 0) {
+      if (req.body.refund === true)
+        bk.payments.push({ date: today(), at: new Date(), amount: -paid });
+      else if (req.body.refund === false) bk.retained = true;
+      else
+        throw new Error(
+          "Choose whether to refund the advance payment or keep it."
+        );
+    }
+    bk.status = status;
+    await bk.save();
+    res.json(withPay(bk.toObject()));
+  });
+r.post("/bookings/:id/cancel", closeOut("cancelled"));
+r.post("/bookings/:id/no-show", closeOut("no_show"));
 
 // ---------- Dashboard ----------
 r.get(
@@ -403,44 +537,46 @@ r.get(
       { $match: { "payments.date": T } },
       { $group: { _id: null, total: { $sum: "$payments.amount" } } },
     ]);
-    const [arr, dep] = await Promise.all([
-      Booking.find({ status: "reserved", checkIn: { $lte: T } })
-        .populate("room", "number type includedGuests extraPerson")
-        .lean(),
-      Booking.find({ status: "checked_in" })
-        .populate("room", "number type includedGuests extraPerson")
-        .lean(),
-    ]);
-    const arrivals = arr.filter(upcoming);
-    const departures = dep.filter((b) =>
-      b.kind === "short" ? span(b)[1] <= Date.now() : b.checkOut <= T
-    );
+    const live = await Booking.find({ status: { $in: LIVE } })
+      .populate("room", "number type includedGuests extraPerson")
+      .lean();
+    const L = classify(live, T);
     res.json({
       date: T,
       revenue: rev?.total || 0,
       totalRooms: rooms.length,
       counts,
       occupancy: usable ? Math.round((counts.occupied / usable) * 100) : 0,
-      arrivals,
-      departures,
+      arrivals: L.arrivals.map(withPay),
+      tomorrow: L.tomorrow.map(withPay),
+      departures: L.departures.map(withPay),
+      attention: [...L.late, ...L.overdue].map(withPay),
     });
   })
 );
 
-// Record a payment, or a refund (negative amount), on any booking that isn't cancelled.
+// Record a payment, or a refund (negative amount). Payments can never exceed the balance.
 r.post(
   "/bookings/:id/payments",
   h(async (req, res) => {
     const bk = await Booking.findById(req.params.id),
       amount = Number(req.body.amount);
-    if (!bk || bk.status === "cancelled")
-      throw new Error("Booking not found, or it was cancelled.");
+    if (!bk) throw new Error("Booking not found.");
     if (!amount) throw new Error("Enter an amount.");
-    if (bill(bk).paid + amount < 0)
+    const closed = bk.status === "cancelled" || bk.status === "no_show",
+      { paid } = bill(bk),
+      total = closed ? 0 : totalOf(bk);
+    if (closed && amount > 0)
+      throw new Error(
+        "This booking is closed, so only refunds can be recorded."
+      );
+    if (paid + amount < 0)
       throw new Error("A refund cannot be more than what was paid.");
-    bk.payments.push({ date: today(), amount });
+    if (paid + amount > total)
+      throw new Error(`That is more than the balance of ${total - paid}.`);
+    bk.payments.push({ date: today(), at: new Date(), amount });
     await bk.save();
-    res.json({ booking: bk, ...bill(bk) });
+    res.json({ booking: withPay(bk.toObject()), ...bill(bk) });
   })
 );
 
@@ -449,7 +585,7 @@ r.get(
   "/backup",
   h(async (_, res) => {
     const [rooms, bookings] = await Promise.all([
-      Room.find().lean(),
+      Room.find().select("-lockToken -lockUntil").lean(),
       Booking.find().lean(),
     ]);
     res.json({
@@ -462,4 +598,14 @@ r.get(
   })
 );
 
+export const _t = {
+  ymdAt,
+  today,
+  addDays,
+  span,
+  clash,
+  payInfo,
+  totalOf,
+  withRoomLock,
+};
 export default r;

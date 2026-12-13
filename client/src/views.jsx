@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, today, ymd, money, LABEL } from './lib';
-import { Pill, List, payStatus } from './parts';
+import { Pill, List, payStatus, owes } from './parts';
 
 const useLoad = (path, ctx, deps = []) => {
   const [data, setData] = useState();
@@ -25,6 +25,10 @@ export function Dashboard({ ctx }) {
     <div className="two">
       <div className="card"><h2>Arriving today</h2><List items={d.arrivals} ctx={ctx} /></div>
       <div className="card"><h2>Departing today</h2><List items={d.departures} ctx={ctx} /></div>
+    </div>
+    <div className="two">
+      <div className="card"><h2>Arriving tomorrow</h2><List items={d.tomorrow || []} ctx={ctx} /></div>
+      {d.attention?.length > 0 && <div className="card"><h2>Needs attention</h2><p className="mute" style={{ margin: '0 0 6px' }}>Guests who never arrived, and guests past their check-out day.</p><List items={d.attention} ctx={ctx} /></div>}
     </div>
     <div className="card">
       <div className="bar"><h2>Room status</h2><input placeholder="Find room or guest" value={q} onChange={e => setQ(e.target.value)} /></div>
@@ -82,12 +86,12 @@ export function CalendarView({ ctx }) {
 export function Reservations({ ctx }) {
   const [f, setF] = useState('reserved'), [q, setQ] = useState('');
   const raw = useLoad(`/bookings?${f ? 'status=' + (f === 'due' ? 'reserved,checked_in,checked_out' : f) + '&' : ''}q=${encodeURIComponent(q)}`, ctx) || [];
-  const l = f === 'due' ? raw.filter(b => payStatus(b)?.[0] === 'due') : raw;
+  const l = f === 'due' ? raw.filter(b => owes(payStatus(b))) : raw;
   return (
     <div className="card">
       <div className="bar"><h2>Reservations</h2><input placeholder="Search guest or phone" value={q} onChange={e => setQ(e.target.value)} /></div>
       <div className="chips">
-        {[['reserved', 'Upcoming'], ['checked_in', 'In-house'], ['checked_out', 'Past stays'], ['due', 'Balance due'], ['cancelled', 'Cancelled'], ['', 'All']].map(([k, label]) =>
+        {[['reserved', 'Upcoming'], ['checked_in', 'In-house'], ['checked_out', 'Past stays'], ['due', 'Balance due'], ['cancelled,no_show', 'Cancelled / no-show'], ['', 'All']].map(([k, label]) =>
           <button key={k} className={'chip' + (f === k ? ' on' : '')} onClick={() => setF(k)}>{label}</button>)}
       </div>
       <List items={l} ctx={ctx} />
