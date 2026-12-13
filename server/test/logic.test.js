@@ -1,0 +1,150 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Room } from "../models.js";
+import routes, { _t as t, classify } from "../routes.js";
+
+const D = (s) => Date.parse(s);
+const B = (o) => ({
+  kind: "night",
+  rate: 1000,
+  extra: 0,
+  payments: [],
+  status: "reserved",
+  ...o,
+});
+
+test("the lodge date follows Manila time, not UTC", () => {
+  assert.equal(t.ymdAt(D("2026-12-12T15:59:00Z")), "2026-12-12");
+  assert.equal(t.ymdAt(D("2026-12-12T16:00:00Z")), "2026-12-13"); // midnight in Manila
+  assert.equal(t.addDays("2026-12-31", 1), "2027-01-01");
+  assert.equal(
+    t.span(B({ checkIn: "2026-12-13", checkOut: "2026-12-14" }))[0],
+    D("2026-12-13T06:00:00Z")
+  ); // 14:00 in Manila
+});
+
+test("dashboard lists: today, tomorrow, departures, attention", () => {
+  const T = "2026-12-13",
+    day = (n) => t.addDays(T, n);
+  const L = classify(
+    [
+      B({ _id: "arrive", checkIn: T, checkOut: day(1) }),
+      B({ _id: "tomorrow", checkIn: day(1), checkOut: day(2) }),
+      B({
+        _id: "cancelled",
+        checkIn: T,
+        checkOut: day(1),
+        status: "cancelled",
+      }),
+      B({ _id: "noshow", checkIn: T, checkOut: day(1), status: "no_show" }),
+      B({ _id: "leave", checkIn: day(-3), checkOut: T, status: "checked_in" }),
+      B({
+        _id: "overdue",
+        checkIn: day(-3),
+        checkOut: day(-1),
+        status: "checked_in",
+      }),
+      B({ _id: "late", checkIn: day(-2), checkOut: day(-1) }),
+      B({
+        _id: "old",
+        checkIn: day(-9),
+        checkOut: day(-8),
+        status: "checked_out",
+      }),
+      B({ _id: "future", checkIn: day(5), checkOut: day(6) }),
+    ],
+    T
+  );
+  const ids = (k) => L[k].map((x) => x._id);
+  assert.deepEqual(ids("arrivals"), ["arrive"]);
+  assert.deepEqual(ids("tomorrow"), ["tomorrow"]);
+  assert.deepEqual(ids("departures"), ["leave"]);
+  assert.deepEqual(ids("late"), ["late"]);
+  assert.deepEqual(ids("overdue"), ["overdue"]);
+});
+
+test("double-booking rules", () => {
+  const a = B({ checkIn: "2026-12-13", checkOut: "2026-12-14" });
+  const sameDayNext = B({ checkIn: "2026-12-14", checkOut: "2026-12-15" });
+  const overlap = B({ checkIn: "2026-12-13", checkOut: "2026-12-15" });
+  const short = B({
+    kind: "short",
+    checkIn: "2026-12-14",
+    startTime: "12:00",
+    hours: 3,
+  }); // 12:00 to 15:00
+  assert.equal(t.clash(t.span(sameDayNext), [a]), false); // one guest leaves, another arrives the same day
+  assert.equal(t.clash(t.span(overlap), [a]), true);
+  assert.equal(t.clash(t.span(short), [a]), false); // starts when the first guest leaves
+  assert.equal(t.clash(t.span(short), [sameDayNext]), true); // runs into the 14:00 arrival
+});
+
+test("payment status and totals", () => {
+  const p = (...a) => a.map((amount) => ({ amount }));
+  const night = (o) =>
+    B({
+      checkIn: "2026-12-13",
+      checkOut: "2026-12-15",
+      rate: 1000,
+      extra: 300,
+      ...o,
+    }); // 2 nights x 1300
+  assert.deepEqual(t.payInfo(night()), {
+    total: 2600,
+    paid: 0,
+    balance: 2600,
+    state: "unpaid",
+  });
+  assert.equal(t.payInfo(night({ payments: p(1000) })).state, "partial");
+  assert.equal(t.payInfo(night({ payments: p(1000, 1600) })).state, "paid");
+  assert.equal(t.payInfo(night({ payments: p(3000) })).state, "overpaid");
+  assert.equal(
+    t.payInfo(night({ payments: p(1000, -1000), status: "cancelled" })).state,
+    "refunded"
+  );
+  assert.equal(
+    t.payInfo(night({ payments: p(1000), status: "no_show", retained: true }))
+      .state,
+    "kept"
+  );
+  assert.equal(
+    t.payInfo(night({ payments: p(1000), status: "cancelled" })).state,
+    "overpaid"
+  ); // refund still due
+  assert.equal(
+    t.payInfo(B({ kind: "short", rate: 400, payments: p(400) })).state,
+    "paid"
+  );
+  assert.equal(t.totalOf(B({ kind: "short", rate: 400 })), 400);
+});
+
+test("the room lock lets one booking in at a time", async () => {
+  let held = null;
+  Room.findOneAndUpdate = async (q, u) => {
+    if (held && held.until > Date.now()) return null;
+    held = { token: u.lockToken, until: u.lockUntil.getTime() };
+    return { _id: "r" };
+  };
+  Room.updateOne = async (q) => {
+    if (held && held.token === q.lockToken) held = null;
+    return {};
+  };
+  Room.exists = async () => true;
+  let inside = 0,
+    most = 0,
+    done = 0;
+  await Promise.all(
+    Array.from({ length: 6 }, () =>
+      t.withRoomLock("r", async () => {
+        inside++;
+        most = Math.max(most, inside);
+        await new Promise((r) => setTimeout(r, 15));
+        inside--;
+        done++;
+      })
+    )
+  );
+  assert.equal(most, 1);
+  assert.equal(done, 6);
+  assert.ok(routes);
+});
