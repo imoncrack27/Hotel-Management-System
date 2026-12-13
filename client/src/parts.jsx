@@ -115,8 +115,10 @@ export function BookingRow({ b, ctx, cal }) {
             {subPay(b)}
           </span>
         </div>
-        {!swap && <Pill s={b.status} />}
-        {pill && <PayPill ps={pill} />}
+        <div className="pills">
+          {!swap && <Pill s={b.status} />}
+          {pill && <PayPill ps={pill} />}
+        </div>
         <div className="acts">
           {due && (
             <button
