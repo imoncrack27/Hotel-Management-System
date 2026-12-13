@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, today, ymd, money, LABEL } from "./lib";
+import { api, today, ymd, money, LABEL, isOwner } from "./lib";
 import { Pill, List, payStatus, owes } from "./parts";
 
 const useLoad = (path, ctx, deps = []) => {
@@ -322,9 +322,14 @@ export function RoomsView({ ctx }) {
     <div className="card">
       <div className="bar">
         <h2>Manage rooms</h2>
-        <button className="btn" onClick={() => ctx.open({ type: "roomform" })}>
-          + Add room
-        </button>
+        {isOwner() && (
+          <button
+            className="btn"
+            onClick={() => ctx.open({ type: "roomform" })}
+          >
+            + Add room
+          </button>
+        )}
       </div>
       {rooms.map((r) => (
         <div className="row" key={r._id}>
@@ -371,12 +376,14 @@ export function RoomsView({ ctx }) {
             >
               Status
             </button>
-            <button
-              className="btn sm ghost"
-              onClick={() => ctx.open({ type: "roomform", r })}
-            >
-              Edit
-            </button>
+            {isOwner() && (
+              <button
+                className="btn sm ghost"
+                onClick={() => ctx.open({ type: "roomform", r })}
+              >
+                Edit
+              </button>
+            )}
           </div>
         </div>
       ))}

@@ -10,6 +10,7 @@ export const User = model(
       name: String,
       email: { type: String, unique: true, lowercase: true },
       password: String,
+      role: { type: String, enum: ["owner", "staff"], default: "owner" }, // accounts made before roles existed are owners
     },
     { timestamps: true }
   )
@@ -61,7 +62,10 @@ export const Booking = model(
           receiptNo: String,
         },
       ], // one row per payment; refunds are negative
-      retained: { type: Boolean, default: false }, // cancelled / no-show: advance payment kept
+      retained: { type: Boolean, default: false },
+      walkIn: { type: Boolean, default: false },
+      checkedInAt: Date,
+      checkedOutAt: Date, // cancelled / no-show: advance payment kept
       status: {
         type: String,
         enum: ["reserved", "checked_in", "checked_out", "cancelled", "no_show"],
