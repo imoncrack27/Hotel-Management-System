@@ -26,3 +26,14 @@ export const LABEL = {
   available: 'Available', reserved: 'Reserved', occupied: 'Occupied', cleaning: 'Cleaning', maintenance: 'Maintenance',
   checked_in: 'Checked in', checked_out: 'Checked out', cancelled: 'Cancelled', no_show: 'No-show',
 };
+
+// Who is logged in (read from the login token) and what they may open. The server enforces the same rules.
+export const getUser = () => { try { return JSON.parse(atob(getToken().split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))); } catch { return {}; } };
+export const isOwner = () => { const u = getUser(); return !u.role || u.role === 'owner'; };
+// Download a file from the API (the login token is sent in a header, never in the web address).
+export async function download(path, filename) {
+  const res = await fetch(BASE + '/api' + path, { headers: { Authorization: 'Bearer ' + getToken() } });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'The download failed.');
+  const url = URL.createObjectURL(await res.blob()), a = document.createElement('a');
+  a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url);
+}
