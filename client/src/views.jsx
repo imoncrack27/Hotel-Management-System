@@ -30,19 +30,19 @@ export function Dashboard({ ctx }) {
     <>
       <div className="stats">
         <div className="card stat">
-          <span>Revenue today</span>
+          <span>Money collected today</span>
           <b>{money(d.revenue)}</b>
         </div>
         <div className="card stat">
-          <span>Arrivals due</span>
+          <span>Guests arriving today</span>
           <b>{d.arrivals.length}</b>
         </div>
         <div className="card stat">
-          <span>Departures due</span>
+          <span>Guests leaving today</span>
           <b>{d.departures.length}</b>
         </div>
         <div className="card stat">
-          <span>Occupancy</span>
+          <span>Rooms in use</span>
           <b>{d.occupancy}%</b>
         </div>
       </div>
@@ -75,11 +75,14 @@ export function Dashboard({ ctx }) {
         <div className="bar">
           <h2>Room status</h2>
           <input
-            placeholder="Find room or guest"
+            placeholder="Find a room or guest"
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
         </div>
+        <p className="hint">
+          Tap a room to see its guest, mark it clean, or book it.
+        </p>
         <div className="chips">
           {[
             ["all", "All rooms", d.totalRooms],
@@ -150,6 +153,17 @@ export function CalendarView({ ctx }) {
     [sel, setSel] = useState(today());
   const y = mo.getFullYear(),
     m = mo.getMonth();
+  const pick = (s) => {
+    setSel(s);
+    if (window.innerWidth < 820)
+      setTimeout(
+        () =>
+          document
+            .getElementById("day-detail")
+            ?.scrollIntoView({ behavior: "smooth", block: "start" }),
+        60
+      );
+  };
   const bks =
     useLoad(
       `/bookings?status=reserved,checked_in,checked_out&from=${ymd(
@@ -197,6 +211,13 @@ export function CalendarView({ ctx }) {
             </button>
           </div>
         </div>
+        <p className="hint legend">
+          <em className="a">↓ arriving</em>
+          <em className="o">↑ leaving</em>
+          <span>
+            The bar shows how many rooms are booked. Tap a day for details.
+          </span>
+        </p>
         <div className="cal">
           {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
             <div key={d} className="h">
@@ -228,20 +249,28 @@ export function CalendarView({ ctx }) {
                   (s === today() ? " td" : "") +
                   (s === sel ? " sel" : "")
                 }
-                onClick={() => setSel(s)}
+                onClick={() => pick(s)}
+                aria-label={`${s}: ${a} arriving, ${o} leaving, ${n} of ${N} rooms booked`}
               >
                 <b>{i + 1}</b>
-                <small>
-                  {n}/{N} rooms
-                </small>
-                {a > 0 && <em className="a">+{a} in</em>}
-                {o > 0 && <em className="o">{o} out</em>}
+                <div className="tags">
+                  {a > 0 && <em className="a">↓{a}</em>}
+                  {o > 0 && <em className="o">↑{o}</em>}
+                </div>
+                <span className="occ">
+                  <i
+                    style={{
+                      width: Math.min(100, Math.round((n / N) * 100)) + "%",
+                    }}
+                  />
+                </span>
               </button>
             );
           })}
         </div>
       </div>
-      <div className="card">
+      <div className="card" id="day-detail">
+        {" "}
         <div className="bar">
           <h2>
             {new Date(sel + "T00:00:00").toLocaleDateString("en", {
@@ -257,9 +286,9 @@ export function CalendarView({ ctx }) {
             + Book this date
           </button>
         </div>
-        <h3>Arriving ({arr.length})</h3>
+        <h3>Checking in ({arr.length})</h3>
         <List items={arr} ctx={ctx} cal />
-        <h3>Departing ({dep.length})</h3>
+        <h3>Checking out ({dep.length})</h3>
         <List items={dep} ctx={ctx} cal />
         <h3>Staying over ({stay.length})</h3>
         <List items={stay} ctx={ctx} cal />
@@ -288,7 +317,7 @@ export function Reservations({ ctx }) {
       <div className="bar">
         <h2>Reservations</h2>
         <input
-          placeholder="Search guest or phone"
+          placeholder="Search by guest name or phone"
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
@@ -351,8 +380,10 @@ export function RoomsView({ ctx }) {
                 : ""}
             </span>
           </div>
-          <Pill s={r.status} />
-          <div className="acts" style={{ gridColumn: "auto" }}>
+          <div className="pills">
+            <Pill s={r.status} />
+          </div>
+          <div className="acts">
             {r.status === "cleaning" && (
               <button
                 className="btn sm"
