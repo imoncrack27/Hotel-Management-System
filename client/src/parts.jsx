@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, today, addDays, fd, money, nights, LABEL } from "./lib";
+import { api, today, addDays, fd, money, nights, LABEL, isOwner } from "./lib";
 
 export const Pill = ({ s, label }) => (
   <span className="pill" data-s={s === "no_show" ? "cancelled" : s}>
@@ -34,9 +34,7 @@ const nowHM = () =>
 const stay = (b) =>
   b.kind === "short"
     ? `${fd(b.checkIn)}, ${b.startTime} · ${b.hours}-hour stay`
-    : `${fd(b.checkIn)} to ${fd(b.checkOut)} · ${nights(b)} night${
-        nights(b) > 1 ? "s" : ""
-      }`;
+    : `${fd(b.checkIn)} to ${fd(b.checkOut)} · ${nights(b)} night${nights(b) > 1 ? "s" : ""}${b.extra > 0 ? ` · ${b.guests} guests (+${money(b.extra)} per night extra)` : ""}`;
 
 // Money on a booking. The server works these out (b.pay); the fallback keeps an older server working.
 export const calc = (b) => {
@@ -58,12 +56,12 @@ export const payStatus = (b) => {
         ? "kept"
         : "none"
       : bal < 0
-      ? "overpaid"
-      : bal === 0
-      ? "paid"
-      : paid <= 0
-      ? "unpaid"
-      : "partial");
+        ? "overpaid"
+        : bal === 0
+          ? "paid"
+          : paid <= 0
+            ? "unpaid"
+            : "partial");
   return (
     {
       paid: ["paid", "Fully paid"],
@@ -165,6 +163,15 @@ export function BookingRow({ b, ctx, cal }) {
           <button className="btn sm ghost" onClick={() => setModal("history")}>
             Payments
           </button>
+          {!live && canDelete(b) && (
+            <button
+              className="btn sm ghost"
+              style={DELETE_BTN}
+              onClick={() => setModal("delete")}
+            >
+              Delete
+            </button>
+          )}
         </div>
       </div>
       {modal === "history" && (
@@ -177,6 +184,9 @@ export function BookingRow({ b, ctx, cal }) {
       )}
       {modal === "pay" && (
         <PayModal b={b} ctx={ctx} onClose={() => setModal(null)} />
+      )}
+      {modal === "delete" && (
+        <DeleteBooking b={b} ctx={ctx} onClose={() => setModal(null)} />
       )}
       {(modal === "cancel" || modal === "no-show") && (
         <CloseModal
@@ -248,7 +258,7 @@ export function HistoryModal({ b, ctx, onClose, onPay }) {
     { total, paid, bal } = calc(b),
     ps = payStatus(b);
   const list = [...b.payments].sort((x, y) =>
-    String(x.at || x.date).localeCompare(String(y.at || y.date))
+    String(x.at || x.date).localeCompare(String(y.at || y.date)),
   );
   return (
     <>
@@ -289,8 +299,8 @@ export function HistoryModal({ b, ctx, onClose, onPay }) {
             {bal > 0
               ? "Remaining balance " + money(bal)
               : bal < 0
-              ? "Refund due " + money(-bal)
-              : "Nothing owing"}
+                ? "Refund due " + money(-bal)
+                : "Nothing owing"}
           </b>
         </div>
         <div className="acts">
@@ -331,9 +341,7 @@ export function ReceiptModal({ bid, pid, onClose }) {
 .rc{font:12px/1.5 "Courier New",monospace;color:#000;background:#fff;margin:0 auto}.rc.thermal{width:72mm}.rc.a4{width:115mm;font-size:13px}
 .rc img{display:block;margin:0 auto 4px;max-width:34mm;filter:grayscale(1) contrast(1.3)}.rc h3{text-align:center;margin:0;font-size:15px}
 .rc .c{text-align:center}.rc hr{border:0;border-top:1px dashed #000;margin:6px 0}.rc .l{display:flex;justify-content:space-between;gap:10px}.rc .t{font-weight:700}
-@page{size:${paper === "thermal" ? "80mm auto" : "A4"};margin:${
-    paper === "thermal" ? "3mm" : "15mm"
-  }}
+@page{size:${paper === "thermal" ? "80mm auto" : "A4"};margin:${paper === "thermal" ? "3mm" : "15mm"}}
 @media print{#root{display:none!important}#print-root{display:block!important}}`;
   const Body = () => {
     const L = (a, c, k) => (
@@ -376,7 +384,7 @@ export function ReceiptModal({ bid, pid, onClose }) {
         {L(
           r.amount < 0 ? "Amount refunded" : "Amount paid",
           money(Math.abs(r.amount)),
-          "t"
+          "t",
         )}
         {L("Paid to date", money(r.paidToDate))}
         {L("Balance", money(Math.max(r.balance, 0)), "t")}
@@ -494,6 +502,136 @@ export function PayModal({ b, ctx, onClose }) {
   );
 }
 
+// Who may delete a booking: the owner always; staff only a new, unpaid reservation (the server checks the same rule).
+const canDelete = (b) =>
+  isOwner() ||
+  (b.status === "reserved" &&
+    !b.payments.length &&
+    Date.now() - Date.parse(b.createdAt) <= 864e5);
+const DELETE_BTN = { color: "var(--mt)" };
+
+// One confirmation for every permanent deletion.
+export function DeleteModal({
+  title,
+  children,
+  needReason,
+  onConfirm,
+  onClose,
+}) {
+  const [reason, setReason] = useState(""),
+    [tick, setTick] = useState(false),
+    [busy, setBusy] = useState(false),
+    [err, setErr] = useState("");
+  const ready = !busy && (!needReason || (tick && reason.trim().length >= 3));
+  const go = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      await onConfirm(reason.trim());
+    } catch (e) {
+      setErr(e.message);
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title={title} close={onClose}>
+      <div
+        style={{
+          background: "var(--mtbg)",
+          color: "var(--mt)",
+          borderRadius: 12,
+          padding: "10px 12px",
+          fontWeight: 700,
+          marginBottom: 10,
+        }}
+      >
+        This deletes the record permanently. It cannot be undone.
+      </div>
+      {children}
+      <div className="f" style={{ marginTop: 10 }}>
+        <Field
+          wide
+          label={needReason ? "Reason (required)" : "Reason (optional)"}
+          maxLength="120"
+          placeholder="For example: duplicate entry"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+        {needReason && (
+          <label className="w chk">
+            <input
+              type="checkbox"
+              checked={tick}
+              onChange={(e) => setTick(e.target.checked)}
+            />{" "}
+            I understand the payments will be removed from the records and from
+            revenue reports.
+          </label>
+        )}
+      </div>
+      <p className="err">{err}</p>
+      <div className="acts">
+        <button className="btn ghost" onClick={onClose}>
+          No, keep it
+        </button>
+        <button
+          className="btn"
+          style={{ background: "var(--mt)", color: "#fff" }}
+          disabled={!ready}
+          onClick={go}
+        >
+          {busy ? "Deleting..." : "Delete permanently"}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+export function DeleteBooking({ b, ctx, onClose }) {
+  const { paid } = calc(b),
+    n = b.payments.length;
+  const go = async (reason) => {
+    await api(`/bookings/${b._id}`, { method: "DELETE", body: { reason } });
+    ctx.toast("Booking deleted");
+    ctx.bump();
+    onClose();
+    ctx.close();
+  };
+  return (
+    <DeleteModal
+      title={`Delete ${b.guest}'s booking?`}
+      needReason={n > 0}
+      onConfirm={go}
+      onClose={onClose}
+    >
+      <div className="sum">
+        <span>
+          <b>{b.guest}</b> · room {b.room?.number} · {stay(b)} ·{" "}
+          {LABEL[b.status]}
+        </span>
+        {n > 0 ? (
+          <span>
+            <b>
+              {n} payment{n > 1 ? "s" : ""} totalling {money(paid)}
+            </b>{" "}
+            will be removed, and receipts for them can no longer be printed.
+          </span>
+        ) : (
+          <span>No payments are recorded for this booking.</span>
+        )}
+        {b.status === "checked_in" && (
+          <span>
+            This guest is checked in. The room will show as free afterwards.
+          </span>
+        )}
+        <span className="mute">
+          The room, calendar and reports update automatically. A short entry
+          stays in Reports under Deleted records.
+        </span>
+      </div>
+    </DeleteModal>
+  );
+}
+
 export function CloseModal({ b, kind, ctx, onClose }) {
   const paid = calc(b).paid,
     noShow = kind === "no-show";
@@ -507,7 +645,7 @@ export function CloseModal({ b, kind, ctx, onClose }) {
         onClose();
         ctx.close();
       },
-      noShow ? "Marked as no-show" : "Reservation cancelled"
+      noShow ? "Marked as no-show" : "Reservation cancelled",
     );
   return (
     <Modal
@@ -580,7 +718,7 @@ export function BookingForm({ b, pre, ctx }) {
           method: "cash",
           reference: "",
           walkIn: false,
-        }
+        },
   );
   const short = f.kind === "short",
     price = (r) => (short ? r["rate" + f.hours] : r.rate),
@@ -588,7 +726,8 @@ export function BookingForm({ b, pre, ctx }) {
   const [rooms, setRooms] = useState([]),
     [err, setErr] = useState(""),
     [paying, setPaying] = useState(false),
-    [rcpt, setRcpt] = useState(null);
+    [rcpt, setRcpt] = useState(null),
+    [del, setDel] = useState(false);
   const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
 
   // Only rooms that are free for the chosen dates are offered.
@@ -644,8 +783,8 @@ export function BookingForm({ b, pre, ctx }) {
         b
           ? "Booking updated"
           : f.walkIn
-          ? "Walk-in checked in"
-          : "Reservation saved"
+            ? "Walk-in checked in"
+            : "Reservation saved",
       );
       if (!b && saved.payments?.length)
         setRcpt({ bid: saved._id, pid: saved.payments[0]._id });
@@ -755,7 +894,7 @@ export function BookingForm({ b, pre, ctx }) {
               {rooms.length ? (
                 rooms.map((r) => (
                   <option key={r._id} value={r._id}>
-                    {r.number} · {r.type}
+                    {r.number} · {r.type} · good for {r.includedGuests ?? 2}
                   </option>
                 ))
               ) : (
@@ -775,25 +914,29 @@ export function BookingForm({ b, pre, ctx }) {
             label="Guests"
             type="number"
             min="1"
+            max={rooms.find((r) => r._id === f.room)?.maxGuests || undefined}
             value={f.guests}
             onChange={(e) => set("guests", e.target.value)}
           />
-          {!short &&
-            (() => {
-              const s = rooms.find((r) => r._id === f.room),
-                x = s
-                  ? Math.max(0, f.guests - (s.includedGuests ?? 2)) *
-                    (s.extraPerson || 0)
-                  : 0;
-              return (
-                x > 0 && (
-                  <p className="mute w" style={{ margin: 0 }}>
-                    Extra guests: +{money(x)} per night (the room price covers{" "}
-                    {s.includedGuests ?? 2})
-                  </p>
-                )
-              );
-            })()}
+          {(() => {
+            const s = rooms.find((r) => r._id === f.room);
+            if (!s) return null;
+            const inc = s.includedGuests ?? 2,
+              over = s.maxGuests > 0 && f.guests > s.maxGuests,
+              x = short
+                ? 0
+                : Math.max(0, f.guests - inc) * (s.extraPerson || 0);
+            return (
+              <p
+                className="hint w"
+                style={{ margin: 0, color: over ? "var(--mt)" : undefined }}
+              >
+                {over
+                  ? `This room fits up to ${s.maxGuests} guests.`
+                  : `Good for ${inc} guest${inc === 1 ? "" : "s"}${s.extraPerson > 0 ? `, extra guest ${money(s.extraPerson)} per night` : ""}${s.maxGuests > 0 ? `, up to ${s.maxGuests}` : ""}.${x > 0 ? ` Extra guests: +${money(x)} per night.` : ""}`}
+              </p>
+            );
+          })()}
           {!b && (
             <Field
               label="Advance paid"
@@ -861,6 +1004,16 @@ export function BookingForm({ b, pre, ctx }) {
         </div>
         <p className="err">{err}</p>
         <div className="acts">
+          {b && canDelete(b) && (
+            <button
+              type="button"
+              className="btn ghost"
+              style={{ ...DELETE_BTN, marginRight: "auto" }}
+              onClick={() => setDel(true)}
+            >
+              Delete
+            </button>
+          )}
           <button type="button" className="btn ghost" onClick={ctx.close}>
             Cancel
           </button>
@@ -879,6 +1032,9 @@ export function BookingForm({ b, pre, ctx }) {
             ctx.bump();
           }}
         />
+      )}
+      {del && b && (
+        <DeleteBooking b={b} ctx={ctx} onClose={() => setDel(false)} />
       )}
     </Modal>
   );
@@ -905,9 +1061,9 @@ export function Checkout({ b, ctx }) {
         r.balance > 0
           ? `Checked out. Balance due ${money(r.balance)}.`
           : r.balance < 0
-          ? `Checked out. Refund due ${money(-r.balance)}.`
-          : "Checked out. Fully paid.",
-        r.balance > 0
+            ? `Checked out. Refund due ${money(-r.balance)}.`
+            : "Checked out. Fully paid.",
+        r.balance > 0,
       );
       if (r.payment) setDone(r.payment._id);
       else {
@@ -937,9 +1093,7 @@ export function Checkout({ b, ctx }) {
             <span>
               {bill.hours
                 ? `${bill.hours}-hour stay`
-                : `${bill.nights} night${bill.nights > 1 ? "s" : ""} at ${money(
-                    b.rate + (b.extra || 0)
-                  )}`}
+                : `${bill.nights} night${bill.nights > 1 ? "s" : ""} at ${money(b.rate + (b.extra || 0))}`}
             </span>
             <span>Already paid {money(bill.paid)}</span>
             <b>
@@ -1003,7 +1157,11 @@ export function RoomModal({ r, ctx }) {
       close={ctx.close}
     >
       <p className="mute">
-        Floor {r.floor} · {r.type} · {money(r.rate)} per night
+        {r.type} · {money(r.rate)} per night · good for {r.includedGuests ?? 2}
+        {r.maxGuests > 0 ? `, up to ${r.maxGuests}` : ""}
+        {r.extraPerson > 0
+          ? ` · extra guest ${money(r.extraPerson)} per night`
+          : ""}
       </p>
       {r.current && (
         <p>
@@ -1101,6 +1259,7 @@ export function RoomForm({ r, ctx }) {
           rate12: r.rate12 || 0,
           includedGuests: r.includedGuests ?? 2,
           extraPerson: r.extraPerson || 0,
+          maxGuests: r.maxGuests || 0,
         }
       : {
           number: "",
@@ -1112,9 +1271,11 @@ export function RoomForm({ r, ctx }) {
           rate12: 0,
           includedGuests: 2,
           extraPerson: 0,
-        }
+          maxGuests: 0,
+        },
   );
-  const [err, setErr] = useState("");
+  const [err, setErr] = useState(""),
+    [ask, setAsk] = useState(false);
   const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
   const done = (msg) => {
     ctx.close();
@@ -1135,6 +1296,7 @@ export function RoomForm({ r, ctx }) {
           rate12: +f.rate12 || 0,
           includedGuests: +f.includedGuests || 2,
           extraPerson: +f.extraPerson || 0,
+          maxGuests: +f.maxGuests || 0,
         },
       });
       done("Room saved");
@@ -1207,7 +1369,7 @@ export function RoomForm({ r, ctx }) {
             onChange={(e) => set("rate12", e.target.value)}
           />
           <Field
-            label="Guests included in price"
+            label="Good for (guests covered by the price)"
             type="number"
             min="1"
             value={f.includedGuests}
@@ -1220,6 +1382,13 @@ export function RoomForm({ r, ctx }) {
             value={f.extraPerson}
             onChange={(e) => set("extraPerson", e.target.value)}
           />
+          <Field
+            label="Maximum guests (0 = no limit)"
+            type="number"
+            min="0"
+            value={f.maxGuests}
+            onChange={(e) => set("maxGuests", e.target.value)}
+          />
           <p className="mute w" style={{ margin: 0 }}>
             Short-stay prices: leave 0 if this room doesn't offer that length.
           </p>
@@ -1227,7 +1396,12 @@ export function RoomForm({ r, ctx }) {
         <p className="err">{err}</p>
         <div className="acts">
           {r && (
-            <button type="button" className="btn ghost" onClick={del}>
+            <button
+              type="button"
+              className="btn ghost"
+              style={DELETE_BTN}
+              onClick={() => setAsk(true)}
+            >
               Delete room
             </button>
           )}
@@ -1237,6 +1411,22 @@ export function RoomForm({ r, ctx }) {
           <button className="btn">Save room</button>
         </div>
       </form>
+      {ask && r && (
+        <DeleteModal
+          title={`Delete room ${r.number}?`}
+          onConfirm={async () => {
+            await api(`/rooms/${r._id}`, { method: "DELETE" });
+            done("Room deleted");
+          }}
+          onClose={() => setAsk(false)}
+        >
+          <p className="mute">
+            Room {r.number} ({r.type}) will be removed from the room list. Rooms
+            that have any bookings cannot be deleted. Set them to maintenance
+            instead.
+          </p>
+        </DeleteModal>
+      )}
     </Modal>
   );
 }

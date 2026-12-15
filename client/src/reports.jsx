@@ -10,7 +10,7 @@ const dayName = (d) =>
     "en",
     d.length === 7
       ? { month: "short", year: "2-digit" }
-      : { day: "numeric", month: "short" }
+      : { day: "numeric", month: "short" },
   );
 const first = (y, m) => ymd(new Date(y, m, 1)),
   last = (y, m) => ymd(new Date(y, m + 1, 0));
@@ -132,6 +132,13 @@ export function ReportsView({ ctx }) {
       })
       .finally(() => setBusy(false));
   }, [from, to, ctx.tick]);
+  const [gone, setGone] = useState([]);
+  useEffect(() => {
+    if (isOwner())
+      api("/deleted")
+        .then(setGone)
+        .catch(() => {});
+  }, [ctx.tick]);
   if (!isOwner())
     return (
       <div className="card">
@@ -152,7 +159,7 @@ export function ReportsView({ ctx }) {
     try {
       await download(
         `/export/${kind}.xlsx?from=${from}&to=${to}`,
-        `jade-mountain-${kind}_${from}_to_${to}.xlsx`
+        `jade-mountain-${kind}_${from}_to_${to}.xlsx`,
       );
       ctx.toast("Excel file downloaded");
     } catch (e) {
@@ -170,8 +177,8 @@ export function ReportsView({ ctx }) {
                   (a[d.date.slice(0, 7)] || 0) + d.amount),
                 a
               ),
-              {}
-            )
+              {},
+            ),
           ).map(([date, amount]) => ({ date, amount }))
         : days;
   const v = rep?.revenue,
@@ -339,6 +346,31 @@ export function ReportsView({ ctx }) {
               ])}
             />
           </div>
+        </div>
+      )}
+      {gone.length > 0 && (
+        <div className="card">
+          <h2>Deleted records</h2>
+          <p className="rp-note" style={{ marginBottom: 6 }}>
+            Records removed as mistakes or duplicates. This list keeps a trace
+            of every deletion.
+          </p>
+          <Table
+            head={[["When"], ["By"], ["Record"], ["Payments", 1], ["Reason"]]}
+            rows={gone.map((g) => [
+              new Date(g.at).toLocaleString("en-PH", {
+                timeZone: "Asia/Manila",
+                day: "numeric",
+                month: "short",
+                hour: "numeric",
+                minute: "2-digit",
+              }),
+              g.by,
+              `${g.kind === "room" ? "Room: " : ""}${g.summary}`,
+              g.paid ? money(g.paid) : "",
+              g.reason || "",
+            ])}
+          />
         </div>
       )}
     </>

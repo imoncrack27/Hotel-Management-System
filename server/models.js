@@ -12,8 +12,8 @@ export const User = model(
       password: String,
       role: { type: String, enum: ["owner", "staff"], default: "owner" }, // accounts made before roles existed are owners
     },
-    { timestamps: true }
-  )
+    { timestamps: true },
+  ),
 );
 
 export const Room = model(
@@ -30,10 +30,11 @@ export const Room = model(
     lockUntil: Date,
     statusBy: String, // who last changed the room's status, and when
     statusAt: Date,
-    includedGuests: { type: Number, default: 2, min: 1 }, // guests covered by the room price
+    includedGuests: { type: Number, default: 2, min: 1 },
+    maxGuests: { type: Number, default: 0, min: 0 }, // most guests the room can hold; 0 = no limit set   // guests covered by the room price
     extraPerson: { type: Number, default: 0, min: 0 }, // fee per extra guest, per night
     flag: { type: String, enum: ["", "cleaning", "maintenance"], default: "" },
-  })
+  }),
 );
 
 export const Booking = model(
@@ -73,14 +74,14 @@ export const Booking = model(
       },
       notes: String,
     },
-    { timestamps: true }
-  )
+    { timestamps: true },
+  ),
 );
 
 // Receipt numbers: JMV-000001, JMV-000002, ...
 export const Counter = model(
   "Counter",
-  new Schema({ _id: String, seq: { type: Number, default: 0 } })
+  new Schema({ _id: String, seq: { type: Number, default: 0 } }),
 );
 
 // Housekeeping history: every time a room is checked into, cleaned, or sent to maintenance.
@@ -92,5 +93,29 @@ export const RoomLog = model(
     to: String,
     by: String,
     at: { type: Date, default: Date.now },
-  })
+  }),
+);
+
+// Every deletion leaves a short entry (who, when, why, and what the record held), so nothing disappears untraceably.
+export const DeletionLog = model(
+  "DeletionLog",
+  new Schema({
+    kind: String,
+    by: String,
+    reason: String,
+    at: { type: Date, default: Date.now },
+    summary: String,
+    status: String,
+    total: Number,
+    paid: Number,
+    payments: [
+      {
+        date: String,
+        amount: Number,
+        method: String,
+        receiptNo: String,
+        staff: String,
+      },
+    ],
+  }),
 );
