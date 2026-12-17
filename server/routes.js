@@ -2,7 +2,7 @@ import { Router } from "express";
 import { randomUUID } from "crypto";
 import { Room, Booking, Counter, RoomLog, DeletionLog } from "./models.js";
 import { h, ownerOnly } from "./auth.js";
-import { mountReports } from "./reports.js";
+import { mountReports, collected } from "./reports.js";
 
 const r = Router();
 const LIVE = ["reserved", "checked_in"];
@@ -110,14 +110,13 @@ const blocked = async (room) =>
         : "";
 
 // Billing: nights x rate, minus payments. Early check-out shortens the stay.
-const effOut = (b) => {
-  const T = today();
-  return b.kind !== "short" && b.checkOut > T
+// If a night stay ends before its booked check-out date: the date it would end on (today, but at least one night). Otherwise null.
+const earlyOut = (b, T = today()) =>
+  b.kind !== "short" && b.checkOut > T
     ? T > b.checkIn
       ? T
       : addDay(b.checkIn)
-    : b.checkOut;
-};
+    : null;
 const nightsOf = (b, out = b.checkOut) =>
   b.kind === "short"
     ? 0
@@ -173,6 +172,17 @@ const roomEvent = async (roomId, to, action, req) => {
     { _id: roomId },
     { statusBy: staffName(req), statusAt: new Date() },
   );
+};
+
+// What check-out costs. The main figures are for the stay as booked, the same total shown everywhere else in the app.
+// "early" is only offered when the guest leaves before the booked check-out date, and staff must choose it.
+const checkoutBill = (b, T = today()) => {
+  const out = earlyOut(b, T);
+  return {
+    checkOut: b.checkOut,
+    ...bill(b),
+    early: out ? { checkOut: out, ...bill(b, out) } : null,
+  };
 };
 
 // The one place that decides what a booking costs and whether it is paid.
@@ -595,8 +605,11 @@ r.get(
   h(async (req, res) => {
     const bk = await Booking.findById(req.params.id);
     if (!bk) throw new Error("Booking not found.");
-    const out = bk.status === "checked_in" ? effOut(bk) : bk.checkOut;
-    res.json({ checkOut: out, ...bill(bk, out) });
+    res.json(
+      bk.status === "checked_in"
+        ? checkoutBill(bk)
+        : { checkOut: bk.checkOut, ...bill(bk), early: null },
+    );
   }),
 );
 
@@ -606,7 +619,10 @@ r.post(
     const bk = await Booking.findById(req.params.id);
     if (!bk || bk.status !== "checked_in")
       throw new Error("Only checked-in guests can be checked out.");
-    bk.checkOut = effOut(bk);
+    if (req.body.earlyCheckout === true) {
+      const out = earlyOut(bk);
+      if (out) bk.checkOut = out;
+    } // only when staff chose to charge the nights used
     const collect = Number(req.body.collect) || 0,
       owed = bill(bk).balance;
     if (collect < 0)
@@ -670,6 +686,14 @@ const closeOut = (status) =>
 r.post("/bookings/:id/cancel", closeOut("cancelled"));
 r.post("/bookings/:id/no-show", closeOut("no_show"));
 
+// Money collected on one lodge date. Uses the same function as the Reports, so the two always agree.
+const collectedOn = async (d) =>
+  collected(
+    await Booking.find({ "payments.date": d }).select("payments").lean(),
+    d,
+    d,
+  );
+
 // ---------- Dashboard ----------
 r.get(
   "/dashboard",
@@ -685,18 +709,19 @@ r.get(
     };
     rooms.forEach((x) => counts[state(x, bks)]++);
     const usable = rooms.length - counts.maintenance;
-    const [rev] = await Booking.aggregate([
-      { $unwind: "$payments" },
-      { $match: { "payments.date": T } },
-      { $group: { _id: null, total: { $sum: "$payments.amount" } } },
-    ]);
+    const money = await collectedOn(T);
     const live = await Booking.find({ status: { $in: LIVE } })
       .populate("room", "number type includedGuests extraPerson maxGuests")
       .lean();
     const L = classify(live, T);
     res.json({
       date: T,
-      revenue: rev?.total || 0,
+      revenue: money.net,
+      revenueDetail: {
+        gross: money.gross,
+        refunds: money.refunds,
+        byMethod: money.byMethod,
+      },
       totalRooms: rooms.length,
       counts,
       occupancy: usable ? Math.round((counts.occupied / usable) * 100) : 0,
@@ -734,11 +759,11 @@ r.post(
 );
 
 // Permanently delete a booking made by mistake (a duplicate or wrong entry).
-// The owner can delete any booking. Staff can only delete a reservation made in the last 24 hours that has no payments.
+// The owner can delete any booking. Staff can delete an active booking (reserved or checked in) as long as every payment on it was taken today.
+// Staff must always give a reason; older paid records, finished stays and cancelled bookings are for the owner.
 const canStaffDelete = (b) =>
-  b.status === "reserved" &&
-  !(b.payments || []).length &&
-  Date.now() - +new Date(b.createdAt) <= 864e5;
+  (b.status === "reserved" || b.status === "checked_in") &&
+  (b.payments || []).every((p) => p.date === today());
 r.delete(
   "/bookings/:id",
   h(async (req, res) => {
@@ -754,8 +779,10 @@ r.delete(
       owner = !req.user?.role || req.user.role === "owner";
     if (!owner && !canStaffDelete(bk))
       throw new Error(
-        "Only the owner can delete this booking. Staff can delete a reservation made in the last 24 hours that has no payments.",
+        "Only the owner can delete this booking. Staff can delete a reserved or checked-in booking whose payments were all taken today.",
       );
+    if (!owner && reason.length < 3)
+      throw new Error("Please give a reason for deleting this booking.");
     if (bk.payments.length && reason.length < 3)
       throw new Error(
         "Please give a reason, because this booking has payments.",
@@ -859,5 +886,8 @@ export const _t = {
   receiptData,
   METHODS,
   canStaffDelete,
+  collectedOn,
+  checkoutBill,
+  earlyOut,
 };
 export default r;
