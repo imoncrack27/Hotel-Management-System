@@ -23,7 +23,7 @@ export function Dashboard({ ctx }) {
       (st === "all" || r.status === st) &&
       `${r.number} ${r.type} ${(r.current || r.next || {}).guest || ""}`
         .toLowerCase()
-        .includes(q.toLowerCase())
+        .includes(q.toLowerCase()),
   );
   const groups = [...new Set(rooms.map((r) => r.type))];
   return (
@@ -32,6 +32,17 @@ export function Dashboard({ ctx }) {
         <div className="card stat">
           <span>Money collected today</span>
           <b>{money(d.revenue)}</b>
+          <small style={{ fontSize: 12, color: "var(--mute)", marginTop: 2 }}>
+            {(d.revenueDetail?.byMethod || [])
+              .filter((x) => x.amount)
+              .map((x) => `${x.name} ${money(x.amount)}`)
+              .join(" · ") || "No payments yet today"}
+          </small>
+          {d.revenueDetail?.refunds > 0 && (
+            <small style={{ fontSize: 12, color: "var(--mute)" }}>
+              after {money(d.revenueDetail.refunds)} refunded
+            </small>
+          )}
         </div>
         <div className="card stat">
           <span>Guests arriving today</span>
@@ -111,14 +122,12 @@ export function Dashboard({ ctx }) {
                       return s ? " · " + s[1] : "";
                     };
                     const g = r.current
-                      ? `${r.current.guest}, out ${r.current.checkOut}${t(
-                          r.current
-                        )}`
+                      ? `${r.current.guest}, out ${r.current.checkOut}${t(r.current)}`
                       : r.status === "cleaning" && r.last
-                      ? `Left: ${r.last.guest}${t(r.last)}`
-                      : r.next
-                      ? `Next: ${r.next.guest}, ${r.next.checkIn}${t(r.next)}`
-                      : "No upcoming booking";
+                        ? `Left: ${r.last.guest}${t(r.last)}`
+                        : r.next
+                          ? `Next: ${r.next.guest}, ${r.next.checkIn}${t(r.next)}`
+                          : "No upcoming booking";
                     return (
                       <button
                         key={r._id}
@@ -130,6 +139,12 @@ export function Dashboard({ ctx }) {
                         <Pill s={r.status} />
                         <div className="rt">
                           {r.type} · {money(r.rate)}
+                        </div>
+                        <div className="hint" style={{ margin: 0 }}>
+                          Good for {r.includedGuests ?? 2}
+                          {r.extraPerson > 0
+                            ? ` · +${money(r.extraPerson)} extra guest`
+                            : ""}
                         </div>
                         <div className="rl">{g}</div>
                       </button>
@@ -161,21 +176,19 @@ export function CalendarView({ ctx }) {
           document
             .getElementById("day-detail")
             ?.scrollIntoView({ behavior: "smooth", block: "start" }),
-        60
+        60,
       );
   };
   const bks =
     useLoad(
-      `/bookings?status=reserved,checked_in,checked_out&from=${ymd(
-        new Date(y, m, 1)
-      )}&to=${ymd(new Date(y, m + 1, 1))}`,
-      ctx
+      `/bookings?status=reserved,checked_in,checked_out&from=${ymd(new Date(y, m, 1))}&to=${ymd(new Date(y, m + 1, 1))}`,
+      ctx,
     ) || [];
   const N =
     (useLoad("/rooms", ctx) || []).filter((r) => r.status !== "maintenance")
       .length || 1;
   const days = Array.from({ length: new Date(y, m + 1, 0).getDate() }, (_, i) =>
-    ymd(new Date(y, m, i + 1))
+    ymd(new Date(y, m, i + 1)),
   );
   const arr = bks.filter((b) => b.checkIn === sel),
     dep = bks.filter((b) => b.checkOut === sel && b.kind !== "short"),
@@ -230,16 +243,16 @@ export function CalendarView({ ctx }) {
           {days.map((s, i) => {
             const a = bks.filter((b) => b.checkIn === s).length,
               o = bks.filter(
-                (b) => b.checkOut === s && b.kind !== "short"
+                (b) => b.checkOut === s && b.kind !== "short",
               ).length,
               n = new Set(
                 bks
                   .filter(
                     (b) =>
                       (b.checkIn <= s && s < b.checkOut) ||
-                      (b.kind === "short" && b.checkIn === s)
+                      (b.kind === "short" && b.checkIn === s),
                   )
-                  .map((b) => b.room?._id)
+                  .map((b) => b.room?._id),
               ).size;
             return (
               <button
@@ -302,14 +315,8 @@ export function Reservations({ ctx }) {
     [q, setQ] = useState("");
   const raw =
     useLoad(
-      `/bookings?${
-        f
-          ? "status=" +
-            (f === "due" ? "reserved,checked_in,checked_out" : f) +
-            "&"
-          : ""
-      }q=${encodeURIComponent(q)}`,
-      ctx
+      `/bookings?${f ? "status=" + (f === "due" ? "reserved,checked_in,checked_out" : f) + "&" : ""}q=${encodeURIComponent(q)}`,
+      ctx,
     ) || [];
   const l = f === "due" ? raw.filter((b) => owes(payStatus(b))) : raw;
   return (
@@ -366,17 +373,14 @@ export function RoomsView({ ctx }) {
           <div className="rm">
             <b>{r.type}</b>
             <span>
-              Floor {r.floor} · {money(r.rate)} per night
+              Good for {r.includedGuests ?? 2}
+              {r.maxGuests > 0 ? `, up to ${r.maxGuests}` : ""} ·{" "}
+              {money(r.rate)} per night
+              {r.extraPerson > 0
+                ? ` · extra guest ${money(r.extraPerson)}`
+                : ""}
               {r.statusBy
-                ? ` · updated by ${r.statusBy}, ${new Date(
-                    r.statusAt
-                  ).toLocaleString("en-PH", {
-                    timeZone: "Asia/Manila",
-                    day: "numeric",
-                    month: "short",
-                    hour: "numeric",
-                    minute: "2-digit",
-                  })}`
+                ? ` · updated by ${r.statusBy}, ${new Date(r.statusAt).toLocaleString("en-PH", { timeZone: "Asia/Manila", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`
                 : ""}
             </span>
           </div>
@@ -394,7 +398,7 @@ export function RoomsView({ ctx }) {
                         method: "PATCH",
                         body: { flag: "" },
                       }),
-                    "Room is ready"
+                    "Room is ready",
                   )
                 }
               >
