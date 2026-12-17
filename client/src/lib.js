@@ -36,7 +36,10 @@ export const fd = (s) =>
     day: "numeric",
     month: "short",
   });
-export const money = (n) => CUR + Math.round(n || 0).toLocaleString("en");
+export const money = (n) => {
+  const v = Math.round(n || 0);
+  return (v < 0 ? "-" : "") + CUR + Math.abs(v).toLocaleString("en");
+};
 export const nights = (b) =>
   Math.round((Date.parse(b.checkOut) - Date.parse(b.checkIn)) / 864e5);
 export const LABEL = {
@@ -55,7 +58,7 @@ export const LABEL = {
 export const getUser = () => {
   try {
     return JSON.parse(
-      atob(getToken().split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))
+      atob(getToken().split(".")[1].replace(/-/g, "+").replace(/_/g, "/")),
     );
   } catch {
     return {};
@@ -72,7 +75,7 @@ export async function download(path, filename) {
   });
   if (!res.ok)
     throw new Error(
-      (await res.json().catch(() => ({}))).error || "The download failed."
+      (await res.json().catch(() => ({}))).error || "The download failed.",
     );
   const url = URL.createObjectURL(await res.blob()),
     a = document.createElement("a");
